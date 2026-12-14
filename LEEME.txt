@@ -1,0 +1,28 @@
+EPMO ENTERTAINMENT USA — Plugins para Windows
+PRODUCIMOS, CREAMOS, INNOVAMOS
+
+QUÉ TRAE ESTE PAQUETE
+- epmo-vocal-chain\   EPMO VOCAL CHAIN (cadena vocal completa)
+- epmo-master\        EPMO MASTER (masterización)
+- .github\workflows\  Compilación automática en la nube (GitHub Actions)
+- COMPILAR-TODO.bat   Solo si algún día quieres compilar en tu PC
+
+FORMA RECOMENDADA: COMPILAR EN LA NUBE (sin instalar nada)
+1. Crea tu cuenta gratis en https://github.com con tu Google.
+2. Crea un repositorio nuevo (botón verde «New») y sube TODO el
+   contenido de esta carpeta (arrastra los archivos a la página).
+   Ojo: sube el contenido, no la carpeta entera, para que
+   .github quede en la raíz del repositorio.
+3. Entra en la pestaña «Actions» del repositorio.
+4. Pulsa «Compilar plugins EPMO para Windows» y luego
+   «Run workflow» → botón verde «Run workflow».
+5. Espera unos minutos a que los dos trabajos queden en verde.
+6. Entra en esa ejecución y, abajo en «Artifacts», descarga:
+   - EPMO VOCAL CHAIN-VST3-Windows
+   - EPMO MASTER-VST3-Windows
+7. Descomprime cada descarga y copia la carpeta .vst3 a:
+   C:\Program Files\Common Files\VST3\
+8. Escanea los plugins en FL Studio o Cubase y ábrelos.
+
+La guía completa paso a paso viene en el PDF
+GUIA-COMPILAR-EPMO-Windows.pdf.
