@@ -1,0 +1,67 @@
+name: Compilar plugins EPMO para Windows
+
+# Compila EPMO VOCAL CHAIN y EPMO MASTER en un Windows de GitHub
+# y deja los .vst3 listos para descargar en la pestaña Actions.
+# Se ejecuta solo al subir cambios, o a mano con "Run workflow".
+
+"on":
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  compilar:
+    name: ${{ matrix.nombre }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nombre: EPMO VOCAL CHAIN
+            carpeta: epmo-vocal-chain
+            artefacto: EPMOVocalChain_artefacts
+            test: EPMOVocalChainTest
+            vst3: EPMO VOCAL CHAIN.vst3
+          - nombre: EPMO MASTER
+            carpeta: epmo-master
+            artefacto: EPMOMaster_artefacts
+            test: EPMOMasterTest
+            vst3: EPMO MASTER.vst3
+
+    steps:
+      - name: Descargar el codigo
+        uses: actions/checkout@v4
+
+      - name: Descargar JUCE (motor de los plugins)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "epmo-vocal-chain/JUCE/CMakeLists.txt")) {
+            git clone --depth 1 https://github.com/juce-framework/JUCE.git epmo-vocal-chain/JUCE
+          }
+
+      - name: Preparar el proyecto con CMake
+        shell: pwsh
+        run: cmake -S "${{ matrix.carpeta }}" -B "${{ matrix.carpeta }}/build-win" -G "Visual Studio 17 2022" -A x64
+
+      - name: Compilar en Release
+        shell: pwsh
+        run: cmake --build "${{ matrix.carpeta }}/build-win" --config Release -j
+
+      - name: Ejecutar la prueba de sonido offline
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "${{ matrix.carpeta }}/build-win" -Recurse -Filter "${{ matrix.test }}.exe" | Select-Object -First 1
+          if ($exe) {
+            Write-Host "Ejecutando $($exe.FullName)"
+            & $exe.FullName
+            if ($LASTEXITCODE -ne 0) { throw "La prueba offline fallo" }
+          } else {
+            Write-Host "No se encontro el ejecutable de prueba; se continua."
+          }
+
+      - name: Subir el plugin listo para descargar
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.nombre }}-VST3-Windows
+          path: ${{ matrix.carpeta }}/build-win/${{ matrix.artefacto }}/Release/VST3/${{ matrix.vst3 }}
+          if-no-files-found: error
