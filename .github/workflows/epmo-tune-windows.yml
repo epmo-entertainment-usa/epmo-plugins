@@ -1,0 +1,46 @@
+name: Build EPMO TUNE PRO (Windows VST3 + Standalone)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["EPMO-TUNE-PRO-Windows.zip", ".github/workflows/epmo-tune-windows.yml"]
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        shell: pwsh
+        run: Expand-Archive -Path EPMO-TUNE-PRO-Windows.zip -DestinationPath . -Force
+      - name: Configure
+        working-directory: EPMO-TUNE-PRO/epmo-tune
+        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        working-directory: EPMO-TUNE-PRO/epmo-tune
+        run: cmake --build build --config Release --parallel
+      - name: Tests
+        shell: pwsh
+        working-directory: EPMO-TUNE-PRO/epmo-tune
+        run: |
+          $exe = Get-ChildItem -Recurse build -Filter EPMOTuneProTest.exe | Select-Object -First 1
+          & $exe.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package
+        shell: pwsh
+        working-directory: EPMO-TUNE-PRO/epmo-tune
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Get-ChildItem -Recurse build -Directory -Filter "*.vst3" | ForEach-Object { Copy-Item -Recurse $_.FullName dist/ }
+          Get-ChildItem -Recurse build -Filter "EPMO TUNE PRO.exe" | ForEach-Object { Copy-Item $_.FullName dist/ }
+          Compress-Archive -Path dist/* -DestinationPath EPMO-TUNE-PRO-Windows.zip -Force
+      - name: Installer
+        shell: pwsh
+        working-directory: EPMO-TUNE-PRO/epmo-tune
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) { & $iscc installer\EPMO-TUNE-PRO.iss } else { Write-Host "Sin Inno Setup; solo ZIP" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EPMO-TUNE-PRO-Windows
+          path: |
+            EPMO-TUNE-PRO/epmo-tune/EPMO-TUNE-PRO-Windows.zip
+            EPMO-TUNE-PRO/epmo-tune/dist/EPMO-TUNE-PRO-Setup-*.exe
