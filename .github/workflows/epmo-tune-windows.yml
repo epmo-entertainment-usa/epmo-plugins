@@ -6,6 +6,16 @@ on:
 jobs:
   build-windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            artifact: EPMO-TUNE-PRO-Windows
+            zip: EPMO-TUNE-PRO-Windows.zip
+          - arch: Win32
+            artifact: EPMO-TUNE-PRO-Windows-32bit
+            zip: EPMO-TUNE-PRO-Windows-32bit.zip
     steps:
       - uses: actions/checkout@v4
       - name: Unzip project
@@ -13,7 +23,7 @@ jobs:
         run: Expand-Archive -Path EPMO-TUNE-PRO-Windows.zip -DestinationPath . -Force
       - name: Configure
         working-directory: EPMO-TUNE-PRO/epmo-tune
-        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -A ${{ matrix.arch }} -DCMAKE_BUILD_TYPE=Release
       - name: Build
         working-directory: EPMO-TUNE-PRO/epmo-tune
         run: cmake --build build --config Release --parallel
@@ -31,8 +41,9 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Get-ChildItem -Recurse build -Directory -Filter "*.vst3" | ForEach-Object { Copy-Item -Recurse $_.FullName dist/ }
           Get-ChildItem -Recurse build -Filter "EPMO TUNE PRO.exe" | ForEach-Object { Copy-Item $_.FullName dist/ }
-          Compress-Archive -Path dist/* -DestinationPath EPMO-TUNE-PRO-Windows.zip -Force
+          Compress-Archive -Path dist/* -DestinationPath ${{ matrix.zip }} -Force
       - name: Installer
+        if: matrix.arch == 'x64'
         shell: pwsh
         working-directory: EPMO-TUNE-PRO/epmo-tune
         run: |
@@ -40,7 +51,7 @@ jobs:
           if (Test-Path $iscc) { & $iscc installer\EPMO-TUNE-PRO.iss } else { Write-Host "Sin Inno Setup; solo ZIP" }
       - uses: actions/upload-artifact@v4
         with:
-          name: EPMO-TUNE-PRO-Windows
+          name: ${{ matrix.artifact }}
           path: |
-            EPMO-TUNE-PRO/epmo-tune/EPMO-TUNE-PRO-Windows.zip
+            EPMO-TUNE-PRO/epmo-tune/${{ matrix.zip }}
             EPMO-TUNE-PRO/epmo-tune/dist/EPMO-TUNE-PRO-Setup-*.exe
