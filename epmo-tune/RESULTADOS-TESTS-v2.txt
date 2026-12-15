@@ -1,0 +1,89 @@
+  detectado=0 Hz correccion=0 cents latencia=576 muestras
+  detectado=466.19 Hz correccion=-100.094 cents latencia=576 muestras
+Bypass: 466 Hz | EPMO TUNE: 440 Hz (meta 440)
+  OK   466->440 (error < 12 Hz y mejor que bypass)
+  OK   sin NaN, pico <= 1.0
+Silencio: max salida=0
+  OK   silencio exacto sin ruido
+Onset: salto max muestra-a-muestra=0.0357307 latencia medida=598 muestras (12.4583 ms) reportada=576
+  OK   sin chasquido al entrar (salto < 0.15)
+  OK   latencia medida < 2048 muestras y reportada > 0
+Con A removida: 494 Hz (esperado ~493.9 B4)
+  OK   Remove en teclado cambia el destino
+Base 466->440 Hz corr=-100.094 cents rms=0.393867
+  OK   base corrige ~-100 cents
+Amount50 corr=-50.0468 hz=453
+  OK   Amount 50 = mitad de correccion
+Flex100 corr=-43.9654 sinFlex corr=-46.8857
+  OK   Flex Tune reduce correccion cerca de la nota
+Classic+Flex corr=-46.8869
+  OK   Classic ignora Flex
+Transpose+12 hz medido(300-600)=880 corr=1199.9
+  OK   Transpose +12 = +1200 cents
+Mix0 hz=466 rms=0.404549
+  OK   Mix 0 = seco sin corregir
+Harmony +7st rms=0.477123 vs base rms=0.393867
+Harmony base440 rms=0.393326
+  OK   Harmony anade voz (RMS sube)
+Formant centroide alto=620.016 bajo=233.115
+  OK   Formant cambia el timbre (centroide)
+Throat centroide=240.888 rms=0.61306
+  OK   Throat cambia timbre/ganancia
+Vibrato pp: retune0=15.7386 retune50=82.5489 knob+100=102.33 knob-100=7.86926 cents
+  OK   Retune 0 aplana vibrato (efecto duro)
+  OK   Retune 50 preserva vibrato
+  OK   Natural Vibrato +100 preserva, -100 aplana
+A menor F#->349 Hz corr=-100.142
+  OK   Escala menor excluye F#
+Nota A bypass corr=0
+  OK   Bypass por nota exime
+Retune 0ms->440 Hz, 400ms->450 Hz (a 0.43s)
+  OK   Retune Speed manda en el tiempo
+Humanize 0->440 Hz, 100->440 Hz
+  OK   Humanize suaviza nota sostenida
+Latencia Recording=576 HQ=1152 muestras
+  OK   HQ latencia mayor que Recording
+Input bajo 82.4 detectado=82.4005 Hz
+  OK   Input Type bajo detecta graves
+Blues A: B->corr=99.8543 cents
+  OK   Escala Blues excluye la 2a
+Bass Instrument 55 detectado=55.0002 Hz
+  OK   Bass Instrument detecta graves extremos
+Latencia regimen 440Hz=528 muestras (11 ms) reportada=576
+  OK   Latencia regimen Recording ~12 ms honesta
+Latencia regimen 220Hz=524 muestras (10.9167 ms, promedio 4 escalones)
+  OK   Latencia regimen por tono ~12 ms
+Latencia regimen 440Hz=524 muestras (10.9167 ms, promedio 4 escalones)
+  OK   Latencia regimen por tono ~12 ms
+Latencia regimen 660Hz=522 muestras (10.875 ms, promedio 4 escalones)
+  OK   Latencia regimen por tono ~12 ms
+Precision 233.08->220 Hz (meta 220, error 0 cents) rms=0.410688 det=233.091 corr=-100.061
+  OK   Precision de correccion < 25 cents
+Precision 466.16->440 Hz (meta 440, error 0 cents) rms=0.393867 det=466.19 corr=-100.094
+  OK   Precision de correccion < 25 cents
+Precision 698.46->659.25 Hz (meta 659.25, error 0 cents) rms=0.421232 det=698.647 corr=-100.511
+  OK   Precision de correccion < 25 cents
+Ganancia RMS salida=0.393867 (entrada ~0.40)
+  OK   Ganancia estable (RMS 0.2-0.7)
+Calibracion por registro (err salida cents / dB):
+  110 Hz -> 110 err 0 cents rms 0.405381
+  OK   Calibracion registro < 15 cents
+  164.81 Hz -> 165 err 1.99469 cents rms 0.403948
+  OK   Calibracion registro < 15 cents
+  220 Hz -> 220 err 0 cents rms 0.404088
+  OK   Calibracion registro < 15 cents
+  329.63 Hz -> 329.5 err -0.682901 cents rms 0.404133
+  OK   Calibracion registro < 15 cents
+  440 Hz -> 440 err 0 cents rms 0.404535
+  OK   Calibracion registro < 15 cents
+  659.25 Hz -> 659.5 err 0.656392 cents rms 0.404157
+  OK   Calibracion registro < 15 cents
+  880 Hz -> 880 err 0 cents rms 0.404175
+  OK   Calibracion registro < 15 cents
+F#4 en A Mayor -> 370 Hz | A Menor -> 349 Hz
+  OK   Mayor/Menor cambia el destino
+Cambio Mayor->Menor en vivo: F#4 -> 349 Hz
+  OK   Cambio de escala en vivo aplica
+Empaste100 silencio max=0
+  OK   Empaste silencio exacto
+TEST OK
