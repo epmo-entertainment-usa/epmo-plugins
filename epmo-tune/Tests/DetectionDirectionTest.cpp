@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <functional>
 #include <iostream>
+#include <string>
 #include <vector>
 using namespace std; using namespace epmo2;
 
@@ -87,13 +88,13 @@ int main() {
     // Registro grave estable (Low Male) y medio
     for (double m : {41.0, 43.0, 45.0, 47.0, 50.0, 53.0}) {
         Res r = run([m](double) { return m; }, 1.2, 2);
-        show(("grave midi " + to_string((int)m)).c_str(), r);
+        show(("grave midi " + std::to_string((int)m)).c_str(), r);
         check("grave estable d50=100 sin octavas",
               d50(r.err) == 100.0 && r.oct == 0 && med(r.err) < 2.0);
     }
     for (double m : {57.0, 60.0, 64.0, 69.0}) {
         Res r = run([m](double) { return m; }, 1.2, 1);
-        show(("medio midi " + to_string((int)m)).c_str(), r);
+        show(("medio midi " + std::to_string((int)m)).c_str(), r);
         check("medio estable d50=100 sin octavas",
               d50(r.err) == 100.0 && r.oct == 0 && med(r.err) < 2.0);
     }
