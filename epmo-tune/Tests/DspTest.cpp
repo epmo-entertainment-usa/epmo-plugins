@@ -438,6 +438,119 @@ int main(){
         check("Empaste silencio exacto",maxOut==0.0);
     }
 
+    // === Modern vs Classic: dos caracteres reales y medibles ===
+    {
+        // Misma entrada con vibrato +-50 cents, retune 20, Flex 50,
+        // Humanize 50, Vibrato +80: Modern lo preserva, Classic lo aplana
+        // con el escalon clasico aunque los knobs digan lo contrario.
+        auto vibMode=[&](float character){
+            EPMOTuneProcessor proc; proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block); setP(proc,"key",9);setP(proc,"scale",1);
+            setP(proc,"retuneSpeed",20);setP(proc,"flexTune",50);
+            setP(proc,"humanize",50);setP(proc,"naturalVibrato",80);
+            setP(proc,"empaste",0);setP(proc,"character",character);
+            std::vector<float> out; double phase=0; double rms=0; long cnt=0;
+            for(int b=0;b<150;++b){
+                juce::AudioBuffer<float> buf(2,block);
+                for(int i=0;i<block;++i){double t=(b*block+i)/sr;
+                    double f=220*std::pow(2.0,(50*std::sin(2*M_PI*5.5*t))/1200);
+                    phase+=2*M_PI*f/sr;
+                    float v=(float)(0.5*std::sin(phase)+0.25*std::sin(2*phase)+0.12*std::sin(3*phase));
+                    buf.setSample(0,i,v);buf.setSample(1,i,v);}
+                juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                for(int i=0;i<block;++i){float v=buf.getSample(0,i);out.push_back(v);
+                    if(b>=100){rms+=v*v;++cnt;}}
+            }
+            double mn=1e9,mx=-1e9;
+            for(double t=0.8;t<1.5;t+=0.02){
+                std::vector<float> w(out.begin()+(int)(t*sr),out.begin()+(int)(t*sr)+1920);
+                double c=1200*std::log2(measurePitch(w,sr)/220);
+                mn=std::min(mn,c);mx=std::max(mx,c);
+            }
+            struct R{double pp,rmsDb;}; return R{mx-mn,10*std::log10(rms/cnt)};
+        };
+        auto vMod=vibMode(0), vCla=vibMode(1);
+        std::cout<<"Modern vs Classic vibrato pp: Modern="<<vMod.pp
+                 <<" Classic="<<vCla.pp<<" cents | nivel dB Modern="<<vMod.rmsDb
+                 <<" Classic="<<vCla.rmsDb<<"\n";
+        check("Modern preserva vibrato, Classic lo aplana",
+              vMod.pp>55&&vCla.pp<35&&vCla.pp<vMod.pp-30);
+        check("Modern/Classic mismo nivel (sin salto dB)",
+              std::abs(vMod.rmsDb-vCla.rmsDb)<1.5);
+        // Transicion: nota fuera de escala con retune 80 ms; a 0.43 s
+        // Classic (retune comprimido ~8.8 ms) ya llego, Modern va en camino
+        auto transMode=[&](float character){
+            EPMOTuneProcessor proc; proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block); setP(proc,"key",9);setP(proc,"scale",1);
+            setP(proc,"retuneSpeed",80);setP(proc,"flexTune",0);
+            setP(proc,"humanize",0);setP(proc,"character",character);
+            double phase=0; std::vector<float> out;
+            for(int b=0;b<16;++b){ // ~0.17 s: Modern aun en camino
+                juce::AudioBuffer<float> buf(2,block);
+                for(int i=0;i<block;++i){float v=(float)(0.6*std::sin(phase));
+                    phase+=2*M_PI*466.16/sr;buf.setSample(0,i,v);buf.setSample(1,i,v);}
+                juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                if(b>=11)for(int i=0;i<block;++i)out.push_back(buf.getSample(0,i));
+            }
+            return measurePitch(out,sr);
+        };
+        double tMod=transMode(0), tCla=transMode(1);
+        std::cout<<"Transicion retune80 a 0.17s: Modern="<<tMod
+                 <<" Hz Classic="<<tCla<<" Hz (meta 440)\n";
+        check("Classic llega antes (escalon clasico)",tCla<tMod-3&&std::abs(tCla-440)<8);
+        // Formante clasico: corrigiendo hacia abajo (466.16->440) el
+        // centroide baja en Classic frente a Modern (formante sigue)
+        auto cMod=runCfg(466.16,220,[](EPMOTuneProcessor& p){setP(p,"empaste",0);});
+        auto cCla=runCfg(466.16,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"character",1);});
+        std::cout<<"Formante clasico centroide: Modern="<<cMod.centroid
+                 <<" Classic="<<cCla.centroid<<" | hz Modern="<<cMod.hz
+                 <<" Classic="<<cCla.hz<<"\n";
+        check("Classic formante sigue a la correccion",
+              cCla.centroid<cMod.centroid-3&&std::abs(cCla.hz-440)<8);
+        // Cambio Modern->Classic EN VIVO sin chasquido ni salto de nivel
+        {
+            EPMOTuneProcessor proc; proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block); setP(proc,"key",9);setP(proc,"scale",1);
+            setP(proc,"retuneSpeed",20);
+            std::vector<float> out; double phase=0;
+            for(int b=0;b<120;++b){
+                if(b==60)setP(proc,"character",1);
+                if(b==90)setP(proc,"character",0);
+                juce::AudioBuffer<float> buf(2,block);
+                for(int i=0;i<block;++i){
+                    float v=(float)(0.5*std::sin(phase)+0.25*std::sin(2*phase));
+                    phase+=2*M_PI*445.0/sr;buf.setSample(0,i,v);buf.setSample(1,i,v);}
+                juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                for(int i=0;i<block;++i)out.push_back(buf.getSample(0,i));
+            }
+            double maxDelta=0;
+            for(size_t i=1;i<out.size();++i)
+                maxDelta=std::max(maxDelta,(double)std::abs(out[i]-out[i-1]));
+            std::cout<<"Cambio Modern<->Classic en vivo salto max="<<maxDelta<<"\n";
+            check("Cambio de modo en vivo sin chasquido",maxDelta<0.15);
+        }
+        // Silencio exacto y calibracion intactos en Classic
+        {
+            EPMOTuneProcessor proc; proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block); setP(proc,"character",1);
+            setP(proc,"empaste",100); double maxOut=0;
+            for(int b=0;b<60;++b){
+                juce::AudioBuffer<float> buf(2,block); buf.clear();
+                juce::MidiBuffer midi; proc.processBlock(buf,midi);
+                for(int i=0;i<block;++i)
+                    maxOut=std::max(maxOut,(double)std::abs(buf.getSample(0,i)));
+            }
+            std::cout<<"Classic silencio max="<<maxOut<<"\n";
+            check("Classic silencio exacto",maxOut==0.0);
+        }
+        auto calCla=runCfg(440*std::pow(2.0,60.0/1200),220,
+            [](EPMOTuneProcessor& p){setP(p,"character",1);setP(p,"empaste",0);});
+        double calErr=1200*std::log2(calCla.hz/440);
+        std::cout<<"Classic calibracion A4+60c err="<<calErr<<" cents\n";
+        check("Classic calibracion < 15 cents",std::abs(calErr)<15);
+    }
+
     std::cout<<(ok?"TEST OK":"TEST FAIL")<<"\n";
     return ok?0:1;
 }

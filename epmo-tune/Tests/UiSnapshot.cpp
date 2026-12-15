@@ -64,5 +64,51 @@ int main(int argc, char** argv) {
     if (auto* adv = findButton(*ed, "Advanced")) adv->triggerClick();
     setP(proc, "mode", 1);
     savePng(*ed, dir + "/ui-5-advanced-graph.png");
+    // === Auditoría visual completa (Jorge, 14 dic noche) ===
+    if (auto* adv = findButton(*ed, "Advanced")) adv->triggerClick();
+    setP(proc, "mode", 0); setP(proc, "scale", 1); setP(proc, "key", 0);
+    setP(proc, "character", 0);
+    savePng(*ed, dir + "/ui-6-modern.png");
+    setP(proc, "character", 1); // Classic: Flex/Humanize/Vibrato atenuados
+    savePng(*ed, dir + "/ui-7-classic.png");
+    setP(proc, "character", 0);
+    setP(proc, "preset", 2); // preset cargado (Regueton Efecto, Classic)
+    setP(proc, "retune", 3); setP(proc, "flex", 0);
+    setP(proc, "humanize", 0); setP(proc, "empaste", 40);
+    if (auto* b = findButton(*ed, "Classic")) b->triggerClick();
+    savePng(*ed, dir + "/ui-8-preset.png");
+    setP(proc, "character", 0); setP(proc, "preset", 0);
+    ed->setSize(1280, 800); // ventana expandida
+    savePng(*ed, dir + "/ui-9-expandida.png");
+    ed->setSize(832, 520); // tamaño mínimo
+    savePng(*ed, dir + "/ui-10-minima.png");
+    ed->setSize(1024, 640);
+    // Menús Key/Scale/Input abiertos (popup sobre el editor)
+    auto findCombo = [&](const juce::String& text) -> juce::ComboBox* {
+        std::function<juce::ComboBox*(juce::Component&)> rec =
+            [&](juce::Component& root) -> juce::ComboBox* {
+            for (auto* child : root.getChildren()) {
+                if (auto* c = dynamic_cast<juce::ComboBox*>(child))
+                    if (c->getText() == text) return c;
+                if (auto* f = rec(*child)) return f;
+            }
+            return nullptr;
+        };
+        return rec(*ed);
+    };
+    struct MenuCase { const char* text; const char* file; };
+    for (auto mc : {MenuCase{"C", "/ui-11-menu-key.png"},
+                    MenuCase{"Major", "/ui-12-menu-scale.png"},
+                    MenuCase{"Alto / Tenor", "/ui-13-menu-input.png"}}) {
+        if (auto* combo = findCombo(mc.text)) {
+            combo->showPopup();
+            pump();
+            savePng(*ed, dir + mc.file);
+            juce::PopupMenu::dismissAllActiveMenus();
+            pump();
+        } else {
+            std::cout << "SIN COMBO " << mc.text << "\n";
+        }
+    }
     return 0;
 }
