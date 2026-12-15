@@ -85,7 +85,41 @@ struct Params {
     float harmonyMix = 35;    // %
     bool  doublerOn = false;
     float doublerAmount = 35; // %
-    float empaste = 25;       // 0..100 difusión/glue sutil
+    float empaste = 25;       // 0..100 difusión/glue sutil (maestro)
+    // Empaste avanzado (14 dic noche, orden de Jorge): difusión, ancho
+    // estéreo y cola controlables por separado. Defectos = sonido v2
+    // exacto (difusión 50 -> coeficientes allpass 0.35/0.30 de la v2,
+    // ancho 50 -> cruce 0.22*empaste, cola 0 = sin cola añadida).
+    float empasteDiffusion = 50; // 0..100 densidad de difusión allpass
+    float empasteWidth = 50;     // 0..100 cruce estéreo (0=mono pegado)
+    float empasteTail = 0;       // 0..100 cola de difusión con realimentación
+    // Coros dentro del autotune: dúo/trío/coro generados desde la voz
+    // principal (PSOLA por voz, desafinación/retardo/formante/paneo).
+    int   choirMode = 0;      // 0 Off 1 Duo(1 voz) 2 Trio(2) 3 Coro(6)
+    float choirMix = 35;      // % nivel del coro frente a la principal
+    float choirDetune = 9;    // cents de dispersión entre voces 0..50
+    float choirDelay = 14;    // ms de dispersión temporal 0..40
+    float choirWidth = 70;    // % apertura estéreo del coro 0..100
+    float choirFormant = 35;  // 0..100 variación de formante por voz
+    float choirTune = 100;    // % cuánto sigue el coro la corrección
+    // Armonías que siguen Key/Scale (voicings diatónicos) + naturalize.
+    int   harmonyVoicing = 0; // 0 Libre 1 Tercera 2 Quinta 3 Octava
+                              // 4 Tercera+Quinta 5 Acorde 6 Abierta(4v)
+    float harmonyNaturalize = 35; // 0..100 micro-variación por voz
+    // Apoyos vocales (antes Doubler): doble / apoyo / ad-lib respuesta.
+    int   supportMode = 0;    // 0 Doble 1 Apoyo 2 Ad-Lib respuesta
+    float supportDelay = 0;   // ms extra 0..120 (el modo suma el suyo)
+    float supportDetune = 7;  // cents -25..25
+    float supportPan = 0;     // -100..100
+    // Natural en dos comportamientos (lección Topline, nombres EPMO):
+    float naturalEmotion = 0; // cents 0..50 zona muerta expresiva central
+    float naturalSlide = 0;   // % 0..100 protección de slides/scoops
+    int   detectorMode = 0;   // 0 Hibrido (YIN+IA) 1 YIN 2 IA
+    // Selector ligero de tipo de ejecución (orden de Jorge 14 dic noche):
+    // dentro del propio sistema, sin convertir el autotune en DAW.
+    int   executionMode = 0;  // 0 Voz 1 Instrumento 2 Oído
+    float breathGuard = 70;   // 0..100 respiración/consonantes sin afinar
+    float silenceGuard = 50;  // 0..100 guardián de silencio (fondo limpio)
     std::array<int,12> noteState{}; // 0 activa 1 bypass(exenta) 2 remove
 };
 
@@ -111,6 +145,8 @@ inline bool scaleContains(int relPc, int scaleIdx) {
     int s = (int)clampd(scaleIdx, 0, 16);
     return scales[s][((relPc % 12) + 12) % 12] != 0;
 }
+
+#include "AiPitch.h"
 
 struct Biquad {
     double b0=1,b1=0,b2=0,a1=0,a2=0,x1=0,x2=0,y1=0,y2=0;
@@ -150,11 +186,17 @@ public:
         if (sr > 60000) { detectN *= 2; }
         ring.assign(kRing, 0.0f); ringR.assign(kRing, 0.0f); ringLP.assign(kRing, 0.0f);
         ola.assign(kOla, 0.0f); olaR.assign(kOla, 0.0f); olaNorm.assign(kOla, 0.0f);
-        hola.assign(kOla, 0.0f); holaR.assign(kOla, 0.0f); holaNorm.assign(kOla, 0.0f);
+        for (auto& v : voices) v.prepare();
+        empDiffSmooth = 50; empWidthSmooth = 50; empTailSmooth = 0;
+        tailLpL = tailLpR = 0;
         count = 0; hopCounter = 0; classicMix = 0; classicInit = false;
-        marks.clear(); nextSynth = -1; nextSynthH = -1;
+        marks.clear(); nextSynth = -1;
         voiced = false; voicedMix = 0; currentCents = 0; targetCents = 0;
+        breathState = false; breathScore = 0;
+        inRmsSmooth = 0; guardGain = 1; guardQuietTime = 0;
         periodSmooth = sr / 220.0; lastMidi = -1; slowMidi = -1; targetNote = -1;
+        targetCenterAge = 1e9;
+        prevMidiForVel = -1; midiVelSmooth = 0;
         noteDur = 0; unvoicedTime = 1; detHz = 0; detMidi = -1; devCents = 0; corrCents = 0;
         inPeak = 0; levelGain = 1; rmsIn = 0; rmsWet = 0;
         hpDetect.reset(); lpDetect.reset(); lpMark.reset();
@@ -163,11 +205,14 @@ public:
         lpMark.lowpass(sr, 800, 0.707);
         for (auto& f : throatF) f.reset();
         decimPhase = 0; decimHist.assign(64, 0.0f); decimPos = 0;
+        decimHistRaw.assign(64, 0.0f);
         buildDecimFir();
-        decimBuf.assign(8192, 0.0f); decimCount = 0;
+        decimBuf.assign(8192, 0.0f); decimBufRaw.assign(8192, 0.0f);
+        decimCount = 0;
         for (auto& a : allpass) a.reset();
+        for (auto& a : tailAllpass) a.reset();
         pcHist.fill(0); hzSum = 0; hzCount = 0;
-        medianBuf[0]=medianBuf[1]=medianBuf[2]=-1;
+        zHist.fill(-1); zHistPos = 0; pitchVelCentsSec = 0;
     }
     int latencySamples() const { return delaySamples; }
     double detectedHz() const { return detHz; }
@@ -177,8 +222,29 @@ public:
     int targetMidi() const { return targetNote; }
     float inputPeak() const { return inPeak; }
     bool isVoiced() const { return voiced; }
+    bool breathOrConsonant() const { return breathState; }
+    double silenceGuardGain() const { return guardGain; }
+    double inputRmsDb() const {
+        return 10.0 * std::log10(std::max(inRmsSmooth, 1e-18));
+    }
+    // Dirección de la voz: velocidad estimada del tono (cents/s, + sube).
+    double pitchVelocityCentsSec() const { return pitchVelCentsSec; }
+    double yinMidi() const { return yinMidiEst; }
+    double yinCmnd() const { return yinCmndEst; }
+    double aiConfidence() const { return aiConf; }
+    double aiVoicing() const { return aiVoice; }
+    double aiMidi() const { return aiMidiEst; }
+    bool aiRescued() const { return aiUsed; }
     const std::array<double,12>& pitchClassHistogram() const { return pcHist; }
     double meanHz() const { return hzCount > 10 ? hzSum / (double)hzCount : 0; }
+    // Aprendizaje local (sin servidor): registro + histograma tonal del
+    // cantante, persistente en el estado del plugin, borrable.
+    long learnedCount() const { return hzCount; }
+    double learnedHzSum() const { return hzSum; }
+    void restoreLearn(const std::array<double,12>& hist, double sum, long n) {
+        pcHist = hist; hzSum = sum; hzCount = n;
+    }
+    void resetLearn() { pcHist.fill(0); hzSum = 0; hzCount = 0; }
 
     void process(float* const* io, int nCh, int n, const Params& p) {
         inPeak = 0;
@@ -191,8 +257,6 @@ public:
         if (throatOn) for (auto& f : throatF)
             f.lowshelf(sr, 320, 0.7, p.throat / 100.0 * 5.0 * (1.0 - classicMix));
         double mix = clampd(p.mix / 100.0, 0, 1);
-        bool harmOn = p.harmonyOn || p.doublerOn;
-        double harmGain = (p.doublerOn ? p.doublerAmount : p.harmonyMix) / 100.0 * 0.75;
         // Classic trae su propio suelo de empaste (la cola del autotune
         // clásico); el knob Empaste sigue mandando por encima.
         double empUser = clampd(p.empaste / 100.0, 0, 1);
@@ -211,9 +275,16 @@ public:
             ring[(size_t)(idx & (kRing - 1))] = inL;
             ringR[(size_t)(idx & (kRing - 1))] = inR;
             ringLP[(size_t)(idx & (kRing - 1))] = lpMark.process(mono);
-            // Camino de detección: HP+LP y diezmado x2
+            // Camino de detección YIN: HP+LP y diezmado x2. La IA tiene
+            // su propio diezmado desde el mono SIN filtrar: el modelo se
+            // entrenó con el espectro completo (bins hasta 6 kHz) y el
+            // LP de 1,5 kHz del camino YIN le borraba los armónicos que
+            // distinguen fundamental, octava y registro grave.
             float det = lpDetect.process(hpDetect.process(mono));
-            pushDecimator(det);
+            pushDecimator(det, decimHist, decimBuf);
+            pushDecimator(mono, decimHistRaw, decimBufRaw);
+            ++decimPos;
+            if ((decimPhase++ & 1) == 0) ++decimCount;
             ++count;
 
             if (++hopCounter >= hop) { hopCounter = 0; analyse(p); }
@@ -228,15 +299,29 @@ public:
                 double retuneMs = effectiveRetuneMs(p);
                 double coeff = retuneMs <= 0.05 ? 1.0
                     : 1.0 - std::exp(-1.0 / (retuneMs * 0.001 * sr));
-                currentCents += (targetCents - currentCents) * coeff;
+                // Suavizado de transición entre notas: además de la
+                // exponencial de Retune, límite de pendiente en cents/s
+                // para que ni Retune 0 produzca un escalón de muestra
+                // (chasquido). Classic conserva su escalón musical, pero
+                // acotado: 100 cents en ~4 ms, no en una muestra.
+                double delta = (targetCents - currentCents) * coeff;
+                double maxDelta = (9000.0 + 16000.0 * classicMix) / sr;
+                currentCents += clampd(delta, -maxDelta, maxDelta);
                 corrCents = currentCents;
-                // Crossfade voz/no-voz (consonantes = seco, sin buzz ni cortes)
+                // Crossfade voz/no-voz asimétrico: entra en 8 ms (sin
+                // chasquido), sale en 3 ms si es respiración/consonante
+                // (no afinar lo que no es tono), 6 ms en pausa normal.
                 double vTarget = voiced ? 1.0 : 0.0;
-                double vCoeff = 1.0 - std::exp(-1.0 / (0.006 * sr)); // 6 ms
+                double vTc = voiced ? 0.008 : (breathState ? 0.003 : 0.006);
+                double vCoeff = 1.0 - std::exp(-1.0 / (vTc * sr));
                 voicedMix += (vTarget - voicedMix) * vCoeff;
 
                 renderSynthesis(outIdx, p, false);
-                if (harmOn) renderSynthesis(outIdx, p, true);
+                // Voces generadas (armonías/coro/apoyo): se configuran
+                // por muestra para seguir Key/Scale y la nota destino
+                // en vivo; cada voz PSOLA con su ganancia suavizada.
+                VoiceCfg cfg[kVoices];
+                buildVoiceCfgs(p, cfg);
                 size_t oi = (size_t)(outIdx & (kOla - 1));
                 double norm = olaNorm[oi];
                 float psolaL = norm > 0.02 ? (float)(ola[oi] / std::max(norm, 0.30)) : dryL;
@@ -257,28 +342,92 @@ public:
                 }
                 wetL = (float)(wetL * levelGain);
                 wetR = (float)(wetR * levelGain);
-                if (harmOn) {
-                    double hn = holaNorm[oi];
-                    if (hn > 0.02) {
-                        wetL += (float)(harmGain * voicedMix * hola[oi] / std::max(hn, 0.30));
-                        wetR += (float)(harmGain * voicedMix * holaR[oi] / std::max(hn, 0.30));
-                    }
-                    hola[oi] = 0; holaR[oi] = 0; holaNorm[oi] = 0;
+                {
+                    float vL = 0, vR = 0;
+                    renderVoices(outIdx, p, cfg, vL, vR);
+                    wetL += vL; wetR += vR;
                 }
                 if (throatOn) { wetL = throatF[0].process(wetL); wetR = throatF[1].process(wetR); }
-                // Empaste: difusión allpass corta + cruce estéreo sutil.
-                // Es el "delay/reverb" que percibe el oído: cola de fase de
-                // pocos ms que pega la voz sin ensuciar. Cero in = cero out.
-                if (emp > 0.001) {
-                    float dL = allpass[0].process(allpass[1].process(wetL));
-                    float dR = allpass[2].process(allpass[3].process(wetR));
-                    double g = emp * 0.22;
-                    wetL = (float)(wetL + g * dR);
-                    wetR = (float)(wetR + g * dL);
+                // Empaste avanzado: difusión allpass (coherente en fase,
+                // magnitud plana) + cruce estéreo + cola de difusión con
+                // realimentación amortiguada. Es el "delay/reverb" que
+                // percibe el oído: pega la voz sin ensuciar. Los tres
+                // controles se suavizan (sin chasquidos al moverlos) y
+                // cero entrada = cero salida exacto en todo el proceso.
+                {
+                    double aSm = 1.0 - std::exp(-1.0 / (0.02 * sr));
+                    empDiffSmooth += (clampd(p.empasteDiffusion,0,100) - empDiffSmooth) * aSm;
+                    empWidthSmooth += (clampd(p.empasteWidth,0,100) - empWidthSmooth) * aSm;
+                    empTailSmooth += (clampd(p.empasteTail,0,100) - empTailSmooth) * aSm;
+                    if (emp > 0.001) {
+                        // Difusión 50 = coeficientes v2 (0.35/0.30) exactos
+                        allpass[0].coeff = allpass[2].coeff =
+                            (float)(0.10 + 0.005 * empDiffSmooth);
+                        allpass[1].coeff = allpass[3].coeff =
+                            (float)(0.05 + 0.005 * empDiffSmooth);
+                        float dL = allpass[0].process(allpass[1].process(wetL));
+                        float dR = allpass[2].process(allpass[3].process(wetR));
+                        // Ancho 50 = cruce v2 (0.22*emp); 0 = pegado mono,
+                        // 100 = apertura doble.
+                        double g = emp * 0.22 * (empWidthSmooth / 50.0);
+                        float outL2 = (float)(wetL + g * dR);
+                        float outR2 = (float)(wetR + g * dL);
+                        // Cola: red de difusión con realimentación y
+                        // amortiguación paso bajo (decae en ~0.3 s, no se
+                        // dispara: ganancia de lazo <= 0.86 < 1 y el
+                        // paso bajo solo quita energía). Alimentada por
+                        // la señal difundida cruzada: cola estéreo viva.
+                        double tailAmt = empTailSmooth / 100.0;
+                        if (tailAmt > 0.001) {
+                            double fb = 0.86 * tailAmt;
+                            double lpA = 1.0 - std::exp(-2 * M_PI * 4200.0 / sr);
+                            float tInL = (float)(dR + fb * tailLpL);
+                            float tInR = (float)(dL + fb * tailLpR);
+                            float tL = tailAllpass[0].process(tailAllpass[1].process(tInL));
+                            float tR = tailAllpass[2].process(tailAllpass[3].process(tInR));
+                            tailLpL += lpA * (tL - tailLpL);
+                            tailLpR += lpA * (tR - tailLpR);
+                            double tg = emp * tailAmt * 0.38;
+                            outL2 = (float)(outL2 + tg * tL);
+                            outR2 = (float)(outR2 + tg * tR);
+                        } else {
+                            tailLpL *= 0.999; tailLpR *= 0.999;
+                        }
+                        wetL = outL2; wetR = outR2;
+                    }
                 }
             }
             float outL = (float)((1 - mix) * dryL + mix * wetL);
             float outR = (float)((1 - mix) * dryR + mix * wetR);
+            // Selector de ejecución: Instrumento = fiel, sin corrección
+            // (el afinador analiza; el sonido no se toca). Oído = guía
+            // suave al 25 % para entrenar sin depender del autotune.
+            if (p.executionMode == 1) { outL = dryL; outR = dryR; }
+            else if (p.executionMode == 2) {
+                outL = (float)(dryL * 0.75 + outL * 0.25);
+                outR = (float)(dryR * 0.75 + outR * 0.25);
+            }
+            // Guardián de silencio: si la entrada lleva >250 ms bajo el
+            // umbral y sin voz, el fondo se funde a cero EXACTO (sin
+            // siseo ni cola eterna); al volver señal, abre en 5 ms.
+            // Umbral: silenceGuard 50 = -58 dBFS, 100 = -38, 0 = off.
+            // RMS verdadero (EMA de x^2), no valor absoluto medio.
+            {
+                double aR = 1.0 - std::exp(-1.0 / (0.01 * sr));
+                inRmsSmooth += ((double)mono * mono - inRmsSmooth) * aR;
+                double guard = clampd(p.silenceGuard, 0, 100);
+                double threshDb = -78.0 + guard * 0.40;
+                bool quiet = guard > 0 && !voiced
+                    && inputRmsDb() < threshDb;
+                guardQuietTime = quiet ? guardQuietTime + 1.0 / sr : 0.0;
+                double gTarget = (quiet && guardQuietTime > 0.25) ? 0.0 : 1.0;
+                double gTc = gTarget < guardGain ? 0.030 : 0.005;
+                guardGain += (gTarget - guardGain)
+                    * (1.0 - std::exp(-1.0 / (gTc * sr)));
+                if (gTarget == 0.0 && guardGain < 1e-4) guardGain = 0.0;
+                outL = (float)(outL * guardGain);
+                outR = (float)(outR * guardGain);
+            }
             // Techo suave solo sobre 0.95: no toca el nivel normal
             outL = softCeil(outL); outR = softCeil(outR);
             io[0][i] = outL;
@@ -291,24 +440,34 @@ private:
     double sr = 48000; bool hqMode = false;
     int delaySamples = 576, hop = 128, detectN = 1024, hopCounter = 0;
     int64_t count = 0;
-    std::vector<float> ring, ringR, ringLP, ola, olaR, olaNorm, hola, holaR, holaNorm;
+    std::vector<float> ring, ringR, ringLP, ola, olaR, olaNorm;
     Biquad hpDetect, lpDetect, lpMark;
     std::array<Biquad,2> throatF;
     // Diezmador x2 FIR
-    std::array<float,33> decimFir{}; std::vector<float> decimHist; int decimPos = 0, decimPhase = 0;
-    std::vector<float> decimBuf; int64_t decimCount = 0;
+    std::array<float,33> decimFir{}; std::vector<float> decimHist, decimHistRaw;
+    int decimPos = 0, decimPhase = 0;
+    std::vector<float> decimBuf, decimBufRaw; int64_t decimCount = 0;
     // Estado de detección / trayectoria
     bool voiced = false; double voicedMix = 0;
+    bool breathState = false; double breathScore = 0;
+    double inRmsSmooth = 0, guardGain = 1, guardQuietTime = 0;
     double classicMix = 0; bool classicInit = false; // 0 Modern, 1 Classic
     double detHz = 0, devCents = 0, corrCents = 0;
+    double aiConf = 0, aiVoice = 0, aiMidiEst = -1; bool aiUsed = false;
+    double yinMidiEst = -1, yinCmndEst = 1;
     int detMidi = -1, targetNote = -1;
+    double targetCenterAge = 1e9; // s desde que la destino se cantó centrada
     double lastMidi = -1, slowMidi = -1, periodSmooth = 218, periodInst = 218;
+    double prevMidiForVel = -1, midiVelSmooth = 0;
     double currentCents = 0, targetCents = 0, noteDur = 0, unvoicedTime = 1;
-    double medianBuf[3] = {-1,-1,-1};
+    std::array<double,8> zHist{}; int zHistPos = 0;
+    double pitchVelCentsSec = 0;
     float inPeak = 0; double rmsIn = 0, rmsWet = 0, levelGain = 1;
     std::array<double,12> pcHist{}; double hzSum = 0; long hzCount = 0;
     std::deque<double> marks;
-    double nextSynth = -1, nextSynthH = -1;
+    double nextSynth = -1;
+    double empDiffSmooth = 50, empWidthSmooth = 50, empTailSmooth = 0;
+    double tailLpL = 0, tailLpR = 0;
     struct Allpass {
         std::vector<float> buf; size_t pos = 0; float coeff = 0.35f;
         void init(int delay, float c) { buf.assign(std::max(1,delay), 0.0f); pos = 0; coeff = c; }
@@ -323,6 +482,31 @@ private:
         }
     };
     std::array<Allpass,4> allpass;
+    std::array<Allpass,4> tailAllpass;
+    // Voces generadas: 0-3 armonías, 4-9 coro, 10 apoyo. Cada una con
+    // su OLA PSOLA, línea de retardo estéreo (dispersión temporal y
+    // ad-lib respuesta hasta ~340 ms a 48 kHz) y ganancia suavizada
+    // (encender/apagar voces no chasquea).
+    static constexpr int kVoices = 11;
+    struct Voice {
+        std::vector<float> oL, oR, oN, dlyL, dlyR;
+        double nextSynth = -1, gainSmooth = 0;
+        int64_t dlyPos = 0;
+        void prepare() {
+            oL.assign(kOla, 0.0f); oR.assign(kOla, 0.0f); oN.assign(kOla, 0.0f);
+            dlyL.assign(kRing, 0.0f); dlyR.assign(kRing, 0.0f);
+            nextSynth = -1; gainSmooth = 0; dlyPos = 0;
+        }
+    };
+    std::array<Voice, kVoices> voices;
+    struct VoiceCfg {
+        bool active = false;
+        double cents = 0;        // desplazamiento total frente a la entrada
+        double formantMul = 1;   // multiplicador de formante de la voz
+        double gain = 0;         // nivel lineal (antes de voicedMix)
+        double pan = 0;          // -1..1
+        double delayMs = 0;      // retardo propio de la voz
+    };
 
     static float softCeil(float x) {
         float a = std::abs(x);
@@ -344,15 +528,23 @@ private:
         allpass[1].init((int)std::round(sr * 0.0017), 0.30f);
         allpass[2].init((int)std::round(sr * 0.0011), 0.35f);
         allpass[3].init((int)std::round(sr * 0.0021), 0.30f);
+        // Cola del empaste: difusión más larga (3-9 ms) que la principal
+        tailAllpass[0].init((int)std::round(sr * 0.0031), 0.50f);
+        tailAllpass[1].init((int)std::round(sr * 0.0053), 0.45f);
+        tailAllpass[2].init((int)std::round(sr * 0.0041), 0.50f);
+        tailAllpass[3].init((int)std::round(sr * 0.0089), 0.45f);
     }
-    void pushDecimator(float x) {
-        decimHist[(size_t)(decimPos & 63)] = x; ++decimPos;
-        if ((decimPhase++ & 1) == 0) {
+    // Escribe la muestra en el historial y, en fase par, la salida
+    // diezmada. El avance de decimPos/decimPhase/decimCount lo hace
+    // process() una sola vez para los dos caminos (YIN filtrado e IA
+    // sin filtrar comparten reloj de diezmado).
+    void pushDecimator(float x, std::vector<float>& hist, std::vector<float>& buf) {
+        hist[(size_t)(decimPos & 63)] = x;
+        if ((decimPhase & 1) == 0) {
             double acc = 0;
             for (int i = 0; i < 33; ++i)
-                acc += decimFir[(size_t)i] * decimHist[(size_t)((decimPos - 1 - i) & 63)];
-            decimBuf[(size_t)(decimCount & 8191)] = (float)acc;
-            ++decimCount;
+                acc += decimFir[(size_t)i] * hist[(size_t)((decimPos - i) & 63)];
+            buf[(size_t)(decimCount & 8191)] = (float)acc;
         }
     }
     float readRing(const std::vector<float>& r, double pos) const {
@@ -448,29 +640,126 @@ private:
         double rmsGate = 0.006 * (1.0 - tracking) + 0.0012; // sensibilidad
         double hz = 0, cmnd = 1, rms = 0;
         bool ok = yin(ranges[it][0], ranges[it][1], yinThresh, hz, cmnd, rms);
-        // Histéresis de voicing: entra fácil, sale tarde (sin warble)
-        bool nowVoiced = ok && rms > rmsGate && cmnd < (voiced ? 0.42 : 0.30);
+        yinCmndEst = cmnd;
+        yinMidiEst = ok && hz > 0
+            ? 69.0 + 12.0 * std::log2(hz / clampd(p.detune, 400, 480)) : -1;
+        // ---- Motor IA propio (nativo, pesos embebidos) ----
+        // Híbrido (medido en DETECCION-TONOS-NOTAS-DIRECCION.md): YIN
+        // manda en precisión; la IA supervisa octava y voicing y solo
+        // sustituye a YIN si YIN no da candidato. Sustituir a un YIN
+        // válido pero "débil" empeoró el banco (la ventana IA va más
+        // retrasada: centro ~23 ms frente a ~18 ms de YIN).
+        aiUsed = false;
+        if (p.detectorMode != 1 && decimCount >= 1024) {
+            static thread_local std::array<float, 1024> win;
+            int64_t st = decimCount - 1024;
+            for (int j = 0; j < 1024; ++j)
+                win[(size_t)j] = decimBufRaw[(size_t)((st + j) & 8191)];
+            epmo2::AiPitchResult ai = epmo2::aiPitchInfer(win.data(), sr / 2.0);
+            aiConf = ai.confidence; aiVoice = ai.voicing; aiMidiEst = ai.midi;
+            double ref = clampd(p.detune, 400, 480);
+            double aiHz = ref * std::pow(2.0, (ai.midi - 69) / 12.0);
+            bool aiInRange = ai.valid
+                         && aiHz >= ranges[it][0] * 0.9 && aiHz <= ranges[it][1] * 1.1;
+            if (p.detectorMode == 2) {           // IA manda
+                if (aiInRange && ai.voicing > 0.60 && ai.confidence > 0.35) {
+                    hz = aiHz; cmnd = 0.10; ok = true; aiUsed = true;
+                } else ok = false;
+            } else if (!ok && aiInRange && ai.voicing > 0.60
+                       && ai.confidence > 0.45) { // rescate sin candidato YIN
+                hz = aiHz; cmnd = 0.15; ok = true; aiUsed = true;
+            }
+        } else { aiConf = 0; aiVoice = 0; }
+        // Respiración/consonantes: ruido sin tono (cruces por cero altos
+        // + energía aguda dominante) no se afina. Se mide sobre el seco
+        // sin filtrar; una vocal tiene ZCR ~0,01-0,04 y poca energía de
+        // diferencia, una /s/ o respiración ZCR >0,15 y diferencia alta.
+        // Solo manda si además el tono es débil (CMND alto o IA sin voz):
+        // una vocal brillante con tono claro nunca se marca respiración.
+        {
+            double zcr = 0, eX = 0, eD = 0; int m = 0;
+            int64_t end = count, start = std::max<int64_t>(0, end - 1024);
+            float prev = 0;
+            for (int64_t k = start; k < end; ++k) {
+                float x = ring[(size_t)(k & (kRing - 1))];
+                if (m > 0) {
+                    if ((x >= 0) != (prev >= 0)) zcr += 1.0;
+                    double d = (double)x - prev; eD += d * d;
+                }
+                eX += (double)x * x; prev = x; ++m;
+            }
+            double zcrRate = m > 1 ? zcr / (m - 1) : 0;
+            double hfRatio = eX > 1e-12 ? eD / eX : 0;
+            double guardAmt = clampd(p.breathGuard, 0, 100) / 100.0;
+            double zcrThresh = 0.28 - 0.16 * guardAmt;   // 70 -> 0,168
+            double hfThresh = 1.10 - 0.70 * guardAmt;    // 70 -> 0,61
+            bool toneWeak = !ok || cmnd > 0.25
+                || (p.detectorMode != 1 && aiVoice < 0.50);
+            breathScore = clampd((zcrRate / std::max(zcrThresh, 1e-6)
+                                + hfRatio / std::max(hfThresh, 1e-6)) * 0.5, 0, 2);
+            breathState = guardAmt > 0 && rms > rmsGate && toneWeak
+                && zcrRate > zcrThresh && hfRatio > hfThresh;
+        }
+        // ---- Trayectoria: octava confirmada + dirección de la voz ----
+        // Sin mediana causal de 3 hops: retrasaba todo ~1 hop y era la
+        // mayor fuente de error medido. En su lugar:
+        //  1) Guarda de octava SOLO si la IA confirma la nota corregida
+        //     (la guarda ciega perpetuaba el error: octavas held-out
+        //     3,35 % -> 0,17 %). En modo YIN puro no se voltea: sin IA
+        //     no hay forma causal de distinguir error de salto real.
+        //  2) Predicción de dirección: la ventana de detección termina
+        //     ahora pero su centro va ~6 ms por detrás de la muestra de
+        //     salida (latencia 12 ms); se extrapola la trayectoria
+        //     z + 0,20*clamp(z - z[-3 hops]) hacia donde va la voz.
+        //     En modo IA la ventana es más larga: 0,30 sobre 6 hops.
+        double z = ok && hz > 0
+            ? 69.0 + 12.0 * std::log2(hz / clampd(p.detune, 400, 480)) : -1;
+        // Octava absoluta: si YIN e IA discrepan exactamente una octava
+        // y la IA está segura, manda la IA (fundamental débil sostenido:
+        // YIN se queda en la octava y la guarda por salto no lo ve).
+        if (p.detectorMode == 0 && z > 0 && aiVoice > 0.50 && aiConf > 0.45
+            && std::abs(std::abs(aiMidiEst - z) - 12.0) < 1.0) {
+            z = aiMidiEst; aiUsed = true;
+        }
+        if (z > 0 && lastMidi > 0 && p.detectorMode != 1) {
+            double diff = z - lastMidi, flipped = z;
+            if (std::abs(diff - 12) < 0.5) flipped = z - 12;
+            else if (std::abs(diff + 12) < 0.5) flipped = z + 12;
+            if (flipped != z && aiVoice > 0.50
+                && std::abs(aiMidiEst - flipped) < 1.0)
+                z = flipped;
+        }
+        int extrapD = p.detectorMode == 2 ? 6 : 3;
+        double extrapK = p.detectorMode == 2 ? 0.30 : 0.20;
+        double zOld = zHist[(size_t)((zHistPos - extrapD) & 7)];
+        double midi = z;
+        if (z > 0 && zOld > 0) {
+            double dv = clampd(z - zOld, -1.0, 1.0);
+            midi = z + extrapK * dv;
+            pitchVelCentsSec = dv * 100.0 / (extrapD * hopSec);
+        } else pitchVelCentsSec = 0;
+        zHist[(size_t)(zHistPos & 7)] = z; ++zHistPos;
+        // La predicción de dirección ayuda a Modern a seguir la voz, pero
+        // en Classic adelanta la fase del vibrato y deja residual medido
+        // (51,8 cents pp frente a <35 exigido): Classic corrige sobre la
+        // nota detectada sin extrapolar, conservando su escalón duro.
+        double midiCorr = z > 0 ? z + (midi - z) * (1.0 - classicMix) : midi;
+        // Voicing combinado (híbrido): YIN periódico Y (IA oye voz o
+        // YIN es clarísimo). YIN puro: histéresis CMND clásica.
+        bool nowVoiced;
+        if (p.detectorMode == 2)
+            // breathScore<1: sin YIN que confirme periodicidad, el ruido
+            // de respiración no se afina aunque la IA dude (medido:
+            // ruido blanco voiced 82/375 -> ver test de detección).
+            nowVoiced = ok && rms > rmsGate && aiVoice > 0.60
+                && aiConf > 0.35 && !breathState && breathScore < 1.0;
+        else if (p.detectorMode == 0)
+            nowVoiced = ok && rms > rmsGate && cmnd < 0.42
+                && (aiVoice > 0.35 || cmnd < 0.15) && !breathState;
+        else
+            nowVoiced = ok && rms > rmsGate
+                && cmnd < (voiced ? 0.42 : 0.30) && !breathState;
         if (nowVoiced) {
-            double midi = 69.0 + 12.0 * std::log2(hz / clampd(p.detune, 400, 480));
-            // Guarda anti-octava contra el tono anterior
-            if (lastMidi > 0) {
-                double diff = midi - lastMidi;
-                if (std::abs(diff - 12) < 0.5) midi -= 12;
-                else if (std::abs(diff + 12) < 0.5) midi += 12;
-                hz = clampd(p.detune,400,480) * std::pow(2.0, (midi - 69) / 12.0);
-            }
-            // Mediana de 3 hops: mata saltos de un hop sin frenar la nota
-            medianBuf[0] = medianBuf[1]; medianBuf[1] = medianBuf[2]; medianBuf[2] = midi;
-            double midiMed = midi;
-            if (medianBuf[0] > 0) {
-                double v[3] = {medianBuf[0], medianBuf[1], medianBuf[2]};
-                std::sort(v, v + 3); midiMed = v[1];
-                // Si el salto es real y sostenido, la mediana lo sigue en 2 hops;
-                // si es un cambio de nota grande confirmado, no lo frenamos:
-                if (std::abs(midi - lastMidi) > 2.0 && std::abs(medianBuf[1] - midi) < 1.0)
-                    midiMed = midi;
-            }
-            midi = midiMed;
             hz = clampd(p.detune,400,480) * std::pow(2.0, (midi - 69) / 12.0);
             voiced = true; unvoicedTime = 0;
             detHz = hz; detMidi = (int)std::round(midi);
@@ -479,7 +768,17 @@ private:
             if (slowMidi < 0) slowMidi = midi;
             double aSlow = 1.0 - std::exp(-hopSec / 0.15); // centro del vibrato
             slowMidi += (midi - slowMidi) * aSlow;
-            double period = sr / hz;
+            // Periodo PSOLA desde midiCorr, la misma estimación que
+            // alimenta la corrección: el espaciado de granos P/ratio
+            // solo cancela el vibrato si P y ratio se refieren al
+            // mismo tono en el mismo instante. En Classic la
+            // corrección usa z sin extrapolar; si el periodo usara el
+            // midi extrapolado, la diferencia de fase entre ambas
+            // trayectorias quedaba como vibrato residual. detHz sigue
+            // siendo el midi extrapolado (dirección held-out intacta).
+            double periodHz = clampd(p.detune,400,480)
+                * std::pow(2.0, (midiCorr - 69) / 12.0);
+            double period = sr / periodHz;
             double aPer = 1.0 - std::exp(-hopSec / 0.02);
             periodSmooth += (period - periodSmooth) * aPer;
             // Periodo instantáneo para el espaciado de síntesis PSOLA: si se
@@ -497,27 +796,52 @@ private:
             // o Remove), se suelta la histéresis al instante.
             if (targetNote >= 0) {
                 int tpc = ((targetNote % 12) + 12) % 12;
-                if (p.noteState[(size_t)tpc] == 2 || !scaleContains(tpc - p.key, p.scale))
-                    targetNote = -1;
+                if (p.noteState[(size_t)tpc] == 2 || !scaleContains(tpc - p.key, p.scale)) {
+                    targetNote = -1; targetCenterAge = 1e9;
+                }
             }
-            double bestMidi = std::round(midi), bestDist = 1e9; bool exempt = false;
-            for (int m = (int)std::floor(midi) - 4; m <= (int)std::ceil(midi) + 4; ++m) {
+            // Selección con histéresis verdadera sobre la incumbente.
+            // Causa raíz del residual Classic (47,8 cents pp con vibrato
+            // ±50): el desempate anterior exigía ganar por >0,03
+            // semitonos al «mejor hasta ahora», pero el bucle ascendente
+            // evaluaba primero la nota inferior (G# en el valle del
+            // vibrato sobre A), así que la incumbente A tenía que ganar
+            // a G# por >3 cents para quedarse y el destino volteaba a
+            // G# en cada valle (corrección +43 -> -6 cents unos ms).
+            // Ahora la incumbente recibe el bonus y la retadora debe
+            // ser claramente más cercana: el cambio ocurre 12 cents
+            // (Classic) / 16 cents (Modern) pasado el punto medio
+            // (vibrato de ±60 cents sobre la nota ya no voltea; un
+            // paso real a la nota vecina sigue siendo inmediato
+            // porque la retadora gana por ~100 cents).
+            // El bonus solo vale si la incumbente se cantó centrada
+            // (<35 cents) en los últimos 250 ms: una nota sostenida
+            // exactamente en el punto medio (A# entre A y B) nunca se
+            // centra, así que ahí manda el desempate estable a la
+            // nota inferior (sesgo de 1,5 cents/semitono) y no queda
+            // bloqueada la nota superior por un primer enganche.
+            bool incumbentCentered = targetNote >= 0 && targetCenterAge < 0.25;
+            double hystBonus = incumbentCentered
+                ? 0.32 * (1.0 - classicMix) + 0.24 * classicMix : 0.0;
+            double bestMidi = std::round(midiCorr), bestScore = 1e9; bool exempt = false;
+            for (int m = (int)std::floor(midiCorr) - 4; m <= (int)std::ceil(midiCorr) + 4; ++m) {
                 int mpc = ((m % 12) + 12) % 12;
                 if (p.noteState[(size_t)mpc] == 2) continue;              // Remove
                 if (!scaleContains(mpc - p.key, p.scale)) continue;
-                // Histéresis: Modern 50 cents anti-flutter; Classic 10
-                // cents: el cambio de nota es el escalón seco clásico.
-                double hyst = 0.05 * (1.0 - classicMix) + 0.01 * classicMix;
-                double dist = std::abs(m - midi) - (m == targetNote ? hyst : 0.0);
-                if (dist < bestDist - 1e-9) {
-                    bestDist = dist; bestMidi = m;
+                double score = std::abs(m - midiCorr)
+                    - (m == targetNote ? hystBonus : 0.0)
+                    + (incumbentCentered ? 0.0 : 0.015 * (m - midiCorr));
+                if (score < bestScore - 1e-9) {
+                    bestScore = score; bestMidi = m;
                     exempt = p.noteState[(size_t)mpc] == 1;               // Bypass nota
                 }
             }
             if ((int)bestMidi == targetNote) noteDur += hopSec;
             else { targetNote = (int)bestMidi; noteDur = 0; }
+            if (std::abs(midiCorr - targetNote) <= 0.35) targetCenterAge = 0;
+            else targetCenterAge += hopSec;
             // Desviación: instantánea vs centro lento (Natural Vibrato)
-            double devInst = (midi - bestMidi) * 100.0;
+            double devInst = (midiCorr - bestMidi) * 100.0;
             double devSlow = (slowMidi - bestMidi) * 100.0;
             // Modern: desviación expresiva (vibrato preservado + Flex).
             // Classic: desviación instantánea cruda, cuantización dura
@@ -529,7 +853,26 @@ private:
                 double flex = clampd(p.flexTune, 0, 100) * 0.5;           // 0..50 cents
                 if (flex > 0 && std::abs(devModern) < flex)
                     devModern *= std::abs(devModern) / flex;
+                // Emoción: zona muerta expresiva en cents directos
+                // (dentro, casi no corrige; fuera, corrige al centro).
+                double emo = clampd(p.naturalEmotion, 0, 50);
+                if (emo > 0 && std::abs(devModern) < emo)
+                    devModern *= std::abs(devModern) / emo;
+                // Deslizamiento: si la voz se mueve rápido (slide/scoop
+                // intencional), la corrección se aparta y deja pasar el
+                // gesto; al asentarse la nota, afina el centro.
+                double slide = clampd(p.naturalSlide, 0, 100) / 100.0;
+                if (slide > 0 && prevMidiForVel > 0) {
+                    double vel = std::abs(midi - prevMidiForVel) * 100.0
+                               / std::max(hopSec, 1e-4); // cents/s
+                    midiVelSmooth += (vel - midiVelSmooth)
+                        * (1.0 - std::exp(-hopSec / 0.03));
+                    double protect = slide
+                        * clampd((midiVelSmooth - 150.0) / 600.0, 0, 1) * 0.85;
+                    devModern *= (1.0 - protect);
+                }
             }
+            prevMidiForVel = midi;
             double dev = devModern * (1.0 - classicMix) + devInst * classicMix;
             double cents = exempt ? 0.0 : -dev;
             cents *= clampd(p.amount, 0, 100) / 100.0;
@@ -537,7 +880,10 @@ private:
             targetCents = cents;
         } else {
             unvoicedTime += hopSec;
-            if (unvoicedTime > 0.06) { // 60 ms de gracia: consonantes no cortan
+            targetCenterAge += hopSec; // pausa larga: caduca la histéresis
+            // 60 ms de gracia en pausa; 15 ms si es respiración/consonante
+            // confirmada: soltar la corrección pronto, sin warble.
+            if (unvoicedTime > (breathState ? 0.015 : 0.06)) {
                 voiced = false; detMidi = -1; detHz = 0;
                 // La corrección decae despacio a solo-transpose (sin salto a 0)
                 double a = 1.0 - std::exp(-hopSec / 0.12);
@@ -588,16 +934,156 @@ private:
         return (double)chosen;
     }
 
-    void renderSynthesis(int64_t outIdx, const Params& p, bool harmony) {
-        double& nextSynthRef = harmony ? nextSynthH : nextSynth;
-        std::vector<float>& oL = harmony ? hola : ola;
-        std::vector<float>& oR = harmony ? holaR : olaR;
-        std::vector<float>& oN = harmony ? holaNorm : olaNorm;
+    // Nota diatónica: sube/baja `steps` notas DE LA ESCALA desde la nota
+    // destino (respetando Remove; Bypass no bloquea la armonía). Así la
+    // tercera en A Mayor es C# y en A Menor es C, sin tocar nada.
+    int diatonicNote(int fromMidi, int steps, const Params& p) const {
+        if (steps == 0) return fromMidi;
+        int dir = steps > 0 ? 1 : -1, left = std::abs(steps), m = fromMidi;
+        for (int guard = 0; guard < 48 && left > 0; ++guard) {
+            m += dir;
+            int pc = ((m % 12) + 12) % 12;
+            if (p.noteState[(size_t)pc] == 2) continue;
+            if (scaleContains(pc - p.key, p.scale)) --left;
+        }
+        return m;
+    }
+    // Configura las 11 voces generadas para esta muestra.
+    void buildVoiceCfgs(const Params& p, VoiceCfg* cfg) const {
+        double t = (double)count / sr;
+        // --- Armonías (voces 0-3) ---
+        if (p.harmonyOn) {
+            // Voicings en pasos diatónicos (99 = octava exacta +12)
+            static const int voicings[7][4] = {
+                {0,0,0,0},        // Libre: manda harmonyInterval
+                {2,0,0,0},        // Tercera
+                {4,0,0,0},        // Quinta
+                {99,0,0,0},       // Octava
+                {2,4,0,0},        // Tercera + Quinta
+                {2,4,99,0},       // Acorde
+                {-4,2,4,99}};     // Abierta: quinta abajo + 3a + 5a + 8va
+            static const int vCount[7] = {1,1,1,1,2,3,4};
+            int vIdx = (int)clampd(p.harmonyVoicing, 0, 6);
+            int nv = vCount[vIdx];
+            double nat = clampd(p.harmonyNaturalize, 0, 100) / 100.0;
+            static const double natCents[4] = {-9, 7, -4, 11};
+            static const double natDelay[4] = {0, 7, 13, 19};
+            static const double natForm[4] = {-0.06, 0.05, -0.03, 0.08};
+            static const double natPan[4] = {-0.35, 0.35, -0.15, 0.15};
+            for (int i = 0; i < nv; ++i) {
+                double cents;
+                if (vIdx == 0) cents = currentCents + p.harmonyInterval * 100.0;
+                else if (targetNote >= 0) {
+                    int step = voicings[vIdx][i];
+                    int hm = step == 99 ? targetNote + 12
+                                        : diatonicNote(targetNote, step, p);
+                    cents = currentCents + (hm - targetNote) * 100.0;
+                } else cents = currentCents + voicings[vIdx][i] * 200.0;
+                // Naturalize/humanize por voz: micro-desafinación fija +
+                // deriva lenta distinta por voz (no suena a robot).
+                cents += nat * natCents[i]
+                       + nat * 4.0 * std::sin(2 * M_PI * (0.31 + 0.17 * i) * t + i * 1.7);
+                cfg[i].active = true;
+                cfg[i].cents = cents;
+                cfg[i].formantMul = std::pow(2.0, nat * natForm[i]);
+                cfg[i].gain = p.harmonyMix / 100.0 * 0.75 / std::sqrt((double)nv);
+                cfg[i].pan = nv > 1 ? natPan[i] * (0.4 + 0.6 * nat) : 0.0;
+                cfg[i].delayMs = nat * natDelay[i];
+            }
+        }
+        // --- Coro dúo/trío/coro (voces 4-9) ---
+        {
+            static const int choirCount[4] = {0, 1, 2, 6};
+            int nc = choirCount[(int)clampd(p.choirMode, 0, 3)];
+            double det = clampd(p.choirDetune, 0, 50);
+            double dly = clampd(p.choirDelay, 0, 40);
+            double wid = clampd(p.choirWidth, 0, 100) / 100.0;
+            double frm = clampd(p.choirFormant, 0, 100) / 100.0;
+            double tuneFollow = clampd(p.choirTune, 0, 100) / 100.0;
+            for (int i = 0; i < nc; ++i) {
+                // Dispersión simétrica -1..1 entre voces (dúo: +1)
+                double spread = nc == 1 ? 1.0
+                    : -1.0 + 2.0 * i / (nc - 1);
+                double drift = det * 0.18 *
+                    std::sin(2 * M_PI * (0.23 + 0.11 * i) * t + i * 2.3);
+                VoiceCfg& c = cfg[4 + i];
+                c.active = true;
+                c.cents = currentCents * tuneFollow + spread * det + drift;
+                c.formantMul = std::pow(2.0, spread * frm * 0.22);
+                c.gain = p.choirMix / 100.0 * 0.75 / std::sqrt((double)nc);
+                c.pan = spread * wid * 0.85;
+                c.delayMs = dly * (0.35 + 0.65 * std::abs(spread))
+                          + (i % 3) * dly * 0.12;
+            }
+        }
+        // --- Apoyo vocal (voz 10): doble / apoyo / ad-lib respuesta ---
+        if (p.doublerOn) {
+            static const double modeDelay[3] = {0, 18, 185};
+            static const double modeCents[3] = {0, -16, 5};
+            static const double modeGain[3] = {1.0, 0.9, 0.7};
+            int m = (int)clampd(p.supportMode, 0, 2);
+            VoiceCfg& c = cfg[10];
+            c.active = true;
+            c.cents = currentCents + clampd(p.supportDetune, -25, 25) + modeCents[m];
+            c.formantMul = m == 2 ? std::pow(2.0, 0.07) : 1.0;
+            c.gain = p.doublerAmount / 100.0 * 0.75 * modeGain[m];
+            c.pan = clampd(p.supportPan, -100, 100) / 100.0;
+            c.delayMs = clampd(p.supportDelay, 0, 120) + modeDelay[m];
+        }
+    }
+    void renderVoices(int64_t outIdx, const Params& p, const VoiceCfg* cfg,
+                      float& sumL, float& sumR) {
+        double gCoeff = 1.0 - std::exp(-1.0 / (0.005 * sr)); // 5 ms
+        for (int i = 0; i < kVoices; ++i) {
+            Voice& v = voices[(size_t)i];
+            double target = cfg[i].active ? cfg[i].gain : 0.0;
+            v.gainSmooth += (target - v.gainSmooth) * gCoeff;
+            if (!cfg[i].active && v.gainSmooth < 0.0005) {
+                // Aun apagada, su línea de retardo avanza con ceros para
+                // que un ad-lib no reaparezca al reactivar.
+                v.dlyL[(size_t)(v.dlyPos & (kRing - 1))] = 0;
+                v.dlyR[(size_t)(v.dlyPos & (kRing - 1))] = 0;
+                ++v.dlyPos;
+                continue;
+            }
+            renderGrains(outIdx, v.nextSynth, v.oL, v.oR, v.oN,
+                         cfg[i].cents, cfg[i].formantMul, p, false);
+            size_t oi = (size_t)(outIdx & (kOla - 1));
+            double norm = v.oN[oi];
+            float sL = 0, sR = 0;
+            if (norm > 0.02) {
+                double pan = clampd(cfg[i].pan, -1, 1);
+                double gL = std::sqrt(1.0 - pan), gR = std::sqrt(1.0 + pan);
+                sL = (float)(v.oL[oi] / std::max(norm, 0.30) * gL);
+                sR = (float)(v.oR[oi] / std::max(norm, 0.30) * gR);
+            }
+            v.oL[oi] = 0; v.oR[oi] = 0; v.oN[oi] = 0;
+            // voicedMix entra ANTES del retardo: el ad-lib respuesta
+            // (185 ms) debe sonar aunque la voz principal ya calló.
+            v.dlyL[(size_t)(v.dlyPos & (kRing - 1))] = (float)(sL * voicedMix);
+            v.dlyR[(size_t)(v.dlyPos & (kRing - 1))] = (float)(sR * voicedMix);
+            int64_t back = (int64_t)std::round(
+                clampd(cfg[i].delayMs, 0, 320) * 0.001 * sr);
+            int64_t readPos = v.dlyPos - back;
+            float dL = readPos >= 0 ? v.dlyL[(size_t)(readPos & (kRing - 1))] : 0;
+            float dR = readPos >= 0 ? v.dlyR[(size_t)(readPos & (kRing - 1))] : 0;
+            ++v.dlyPos;
+            double g = v.gainSmooth;
+            sumL = (float)(sumL + g * dL);
+            sumR = (float)(sumR + g * dR);
+        }
+    }
+    void renderSynthesis(int64_t outIdx, const Params& p, bool) {
+        renderGrains(outIdx, nextSynth, ola, olaR, olaNorm,
+                     currentCents, 1.0, p, true);
+    }
+    void renderGrains(int64_t outIdx, double& nextSynthRef,
+                      std::vector<float>& oL, std::vector<float>& oR,
+                      std::vector<float>& oN, double cents,
+                      double formantMul, const Params& p, bool isLead) {
         double P = clampd(periodInst, sr / 2000.0, sr / 28.0);
         if (nextSynthRef < 0 || nextSynthRef < outIdx - 2 * P)
             nextSynthRef = (double)outIdx - P;
-        double cents = currentCents + (harmony
-            ? (p.doublerOn ? 7.0 : p.harmonyInterval * 100.0) : 0.0);
         double ratio = std::pow(2.0, cents / 1200.0);
         // Knob Formant solo en Modern; en Classic manda el seguimiento.
         double formantRate = std::pow(2.0, clampd((p.formant - 100.0) / 100.0, -1, 1)
@@ -605,8 +1091,9 @@ private:
         // Toque clásico: el formante sigue parcialmente a la corrección
         // (sube al corregir hacia arriba, baja hacia abajo), como el
         // autotune clásico. En Modern el formante es neutro salvo knob.
-        if (!harmony && classicMix > 0.001)
+        if (isLead && classicMix > 0.001)
             formantRate *= std::pow(clampd(ratio, 0.5, 2.0), 0.35 * classicMix);
+        formantRate *= formantMul;
         // Renderiza granos cuyo centro cae hasta outIdx + P (cobertura total
         // de la muestra que se finaliza) y cuya lectura ya está disponible.
         while (nextSynthRef <= outIdx + P) {

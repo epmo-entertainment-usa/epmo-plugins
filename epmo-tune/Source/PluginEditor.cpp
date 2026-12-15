@@ -6,6 +6,9 @@ using namespace juce;
 static const Colour kRed{0xffe01b22}, kRedDark{0xff8f1218},
                     kText{0xfff4f4f4}, kMuted{0xffc9ccd0},
                     kDark{0xff17191b}, kBar{0xff1e2124};
+// Alto extra de ventana cuando la franja Funciones está abierta
+// (guardián ajustable + fila de instrumento + cuaderno).
+static constexpr float kStripH = 160.0f;
 
 MetalLookAndFeel::MetalLookAndFeel(){
     setColour(Label::textColourId,kText);
@@ -20,6 +23,10 @@ MetalLookAndFeel::MetalLookAndFeel(){
     setColour(PopupMenu::backgroundColourId,Colour(0xff24272a));
     setColour(PopupMenu::textColourId,kText);
     setColour(PopupMenu::highlightedBackgroundColourId,kRedDark);
+    // Sliders horizontales de la franja (guardián): pista y pulgar EPMO
+    setColour(Slider::trackColourId,kRed);
+    setColour(Slider::backgroundColourId,Colour(0xff33373c));
+    setColour(Slider::thumbColourId,Colour(0xffd7dade));
 }
 
 // Perilla metálica cepillada con arco rojo, como la imagen oficial.
@@ -311,6 +318,80 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
     setupKnob(dblAmount,"doublerAmount","Doubler Amt");
     setupKnob(empaste,"empaste","Empaste");
     setupBtn(doubler,"doublerOn","Doubler");
+    // Coros / armonías diatónicas / apoyos / empaste avanzado
+    setupCombo(choirMode,"choirMode","Coro");
+    setupKnob(choirMix,"choirMix","Coro Mix");
+    setupKnob(choirDetune,"choirDetune","Desafin. c");
+    setupKnob(choirDelay,"choirDelay","Retardo ms");
+    setupKnob(choirWidth,"choirWidth","Ancho %");
+    setupKnob(choirFormant,"choirFormant","Formante %");
+    setupKnob(choirTune,"choirTune","Afinación %");
+    setupCombo(harmonyVoicing,"harmonyVoicing","Armonía");
+    setupKnob(harmNaturalize,"harmonyNaturalize","Naturalize");
+    setupKnob(empDiffusion,"empasteDiffusion","Difusión %");
+    setupKnob(empWidth,"empasteWidth","Ancho %");
+    setupKnob(empTail,"empasteTail","Cola %");
+    setupCombo(empPreset,"empastePreset","Empaste género");
+    setupCombo(supportMode,"supportMode","Apoyo");
+    setupKnob(supportDelay,"supportDelay","Retardo ms");
+    setupKnob(supportDetune,"supportDetune","Desafin. c");
+    setupKnob(supportPan,"supportPan","Paneo");
+    setupKnob(tuneMacro,"tuneMacro","Afinación");
+    setupKnob(naturalEmotion,"naturalEmotion","Emoción c");
+    setupKnob(naturalSlide,"naturalSlide","Deslizam. %");
+    setupCombo(detectorMode,"detectorMode","Detector IA");
+    setupCombo(genreProfile,"genreProfile","Perfil género");
+    // Perfil de género: aplica el procesador al cambiar el parámetro
+    // (interfaz, automatización, estado o A/B); aquí solo se refleja.
+    genreProfile.c.onChange=[this]{syncModeButtons();};
+    // Macro simple de afinacion (sencillez UAD, valores visibles):
+    // un gesto lleva de natural a duro moviendo Retune/Amount/Flex/
+    // Humanize/Vibrato/Deslizamiento; cada valor queda en su perilla.
+    tuneMacro.s.onValueChange=[this]{
+        float v=proc.apvts.getRawParameterValue("tuneMacro")->load();
+        tuneMacro.value.setText(String((int)std::round(v))+"%",dontSendNotification);
+        if(applyingMacro)return;
+        auto lerp=[](float a,float b,float t){return a+(b-a)*t;};
+        // 0 natural -> 50 musical -> 100 duro
+        float retune,amount,flex,hum,vib,slide;
+        if(v<=50){float t=v/50.0f;
+            retune=lerp(80,20,t);amount=lerp(85,100,t);flex=lerp(45,25,t);
+            hum=lerp(50,30,t);vib=lerp(30,0,t);slide=lerp(60,25,t);
+        }else{float t=(v-50)/50.0f;
+            retune=lerp(20,0,t);amount=100;flex=lerp(25,0,t);
+            hum=lerp(30,0,t);vib=lerp(0,-50,t);slide=lerp(25,0,t);
+        }
+        applyingMacro=true;
+        setParam("retuneSpeed",retune);setParam("amount",amount);
+        setParam("flexTune",flex);setParam("humanize",hum);
+        setParam("naturalVibrato",vib);setParam("naturalSlide",slide);
+        applyingMacro=false;
+    };
+    applyingMacro=true; tuneMacro.s.onValueChange(); applyingMacro=false;
+    for(auto* l:{&choirInfo,&empInfo}){
+        l->setJustificationType(Justification::centredLeft);
+        l->setFont(Font(FontOptions(13.0f)));
+        l->setColour(Label::textColourId,kMuted);
+        l->setInterceptsMouseClicks(false,false);
+        addAndMakeVisible(*l);
+    }
+    choirInfo.setText(String::fromUTF8(
+                      "Dúo/Trío/Coro desde tu voz: desafinación, retardo, "
+                      "formante y paneo por voz. Armonía sigue Key/Scale."),
+                      dontSendNotification);
+    empInfo.setText(String::fromUTF8(
+                    "Empaste: difusión + ancho + cola. Apoyo: doble, apoyo "
+                    "o ad-lib respuesta con retardo y paneo."),
+                    dontSendNotification);
+    for(int i=0;i<3;++i){
+        auto& b=*advPageBtns[i];
+        b.setClickingTogglesState(true);
+        b.getProperties().set("redBtn",true);
+        addAndMakeVisible(b);
+        b.onClick=[this,i]{advancedPage=i;refreshAdvancedVisibility();};
+    }
+    advPageBtns[0]->setToggleState(true,dontSendNotification);
+    // Empaste por género: aplica el procesador (ver genreProfile).
     scaleInfo.setJustificationType(Justification::centred);
     scaleInfo.setFont(Font(FontOptions(15.0f,Font::bold)));
     scaleInfo.setColour(Label::textColourId,Colours::white);
@@ -322,13 +403,116 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
         addAndMakeVisible(*b);
     }
     abBtnA.setToggleState(true,dontSendNotification);
+    forgetBtn.getProperties().set("redBtn",true);
+    addAndMakeVisible(forgetBtn);
+    forgetBtn.setTooltip("Olvida el perfil aprendido local (registro/tonalidad). "
+                         "Nada sale de tu computadora");
+    forgetBtn.onClick=[this]{proc.forgetLearn();};
+    // --- Franja de funciones (divulgacion progresiva) ---
+    // Basico por defecto: oculta. Sale solo al tocar Funciones dentro
+    // de Advanced y se vuelve a esconder igual; presencia tal cual.
+    stripToggleBtn.getProperties().set("redBtn",true);
+    stripToggleBtn.setTooltip(String::fromUTF8("Funciones: ejecución Voz/Instrumento/Oído, "
+        "guardián, instrumento, confianza IA, memoria y cuaderno"));
+    addAndMakeVisible(stripToggleBtn);
+    stripToggleBtn.onClick=[this]{
+        stripOpen=!stripOpen;
+        stripToggleBtn.setButtonText(stripOpen?"Funciones -":"Funciones +");
+        int w=getWidth();
+        if(auto* c=getConstrainer())
+            c->setFixedAspectRatio(1280.0/(800+(advancedOpen?190:0)
+                                           +((advancedOpen&&stripOpen)?(int)kStripH:0)));
+        setSize(w,(int)std::round(w/1280.0*(800+(advancedOpen?190:0)
+                                           +((advancedOpen&&stripOpen)?(int)kStripH:0))));
+        refreshStripVisibility(); resized(); repaint();
+    };
+    for(int i=0;i<3;++i){
+        auto& b=*execBtns[i];
+        b.setClickingTogglesState(true);
+        addAndMakeVisible(b); stripComps.push_back(&b);
+        b.onClick=[this,i]{setParam("executionMode",(float)i);syncStrip();};
+    }
+    execBtns[0]->setTooltip(String::fromUTF8("Voz: afinación vocal completa"));
+    execBtns[1]->setTooltip(String::fromUTF8("Instrumento: analiza y guía cuerda/cents/tensión; el sonido sale seco exacto, sin tocar"));
+    execBtns[2]->setTooltip(String::fromUTF8("Oído: guía suave al 25% para entrenar el oído"));
+    stripForgetBtn.getProperties().set("redBtn",true);
+    stripForgetBtn.setTooltip("Olvida la memoria local aprendida. "
+                              "Nada sale de tu computadora");
+    addAndMakeVisible(stripForgetBtn); stripComps.push_back(&stripForgetBtn);
+    stripForgetBtn.onClick=[this]{proc.forgetLearn();syncStrip();};
+    notebookBtn.setTooltip(String::fromUTF8("Cuaderno: por qué se eligió eso; "
+                           "abre el detalle solo si quieres"));
+    addAndMakeVisible(notebookBtn); stripComps.push_back(&notebookBtn);
+    notebookBtn.onClick=[this]{
+        notebookDetail=!notebookDetail;
+        notebookBtn.setButtonText(notebookDetail?"Ocultar":"Ver / ajustar");
+        refreshStripVisibility(); syncStrip();
+    };
+    auto stripLabel=[this](Label& l,const char* t,bool bold=false){
+        l.setText(String::fromUTF8(t),dontSendNotification);
+        l.setFont(Font(FontOptions(bold?15.0f:13.0f,
+                                   bold?Font::bold:Font::plain)));
+        l.setColour(Label::textColourId,bold?kText:kMuted);
+        l.setInterceptsMouseClicks(false,false);
+        addAndMakeVisible(l); stripComps.push_back(&l);
+    };
+    stripLabel(stripExecLabel,"Ejecución");
+    stripLabel(stripGuardLabel,"Guardián");
+    stripLabel(stripConfLabel,"Confianza IA - voz");
+    stripLabel(stripMemLabel,"Memoria");
+    stripLabel(notebookLabel,"",true);
+    stripLabel(notebookDetailLabel,"");
+    stripLabel(stripFormLabel,"");
+    // Guardián ajustable: slider + valor real por guardián; el punto
+    // pintado refleja valor y estado (ver paint).
+    stripLabel(guardSilenceLabel,"Silencio");
+    stripLabel(guardBreathLabel,"Respiración");
+    stripLabel(guardSilenceValue,"");
+    stripLabel(guardBreathValue,"");
+    guardSilenceValue.setColour(Label::textColourId,kRed);
+    guardBreathValue.setColour(Label::textColourId,kRed);
+    auto guardSlider=[this](Slider& sl,const char* id,const char* tip){
+        sl.setSliderStyle(Slider::LinearHorizontal);
+        sl.setTextBoxStyle(Slider::NoTextBox,false,0,0);
+        sl.setTooltip(tip);
+        addAndMakeVisible(sl); stripComps.push_back(&sl);
+        return std::make_unique<SliderAtt>(proc.apvts,id,sl);
+    };
+    guardSilenceAtt=guardSlider(guardSilenceSlider,"silenceGuard",
+        "Guardián de silencio: 0 = apagado; más alto cierra el fondo "
+        "antes. El punto se llena con el valor y lleva anillo blanco "
+        "cuando el fondo está cerrado");
+    guardBreathAtt=guardSlider(guardBreathSlider,"breathGuard",
+        "Guardián de respiración: respiración y consonantes sin afinar. "
+        "El punto se enciende cuando está protegiendo");
+    guardSilenceSlider.onValueChange=[this]{syncStrip();};
+    guardBreathSlider.onValueChange=[this]{syncStrip();};
+    // Afinador de instrumentos: selector básico + lectura real
+    // (nota/cuerda/cents/guía tensar-aflojar) solo dentro de Funciones.
+    stripLabel(instrumentLabel,"Instrumento",true);
+    stripLabel(instrumentReading,"");
+    instrumentReading.setColour(Label::textColourId,kText);
+    instrumentReading.setInterceptsMouseClicks(true,false); // tooltip guía
+    if(auto* par=dynamic_cast<AudioParameterChoice*>(
+            proc.apvts.getParameter("instrumentProfile")))
+        instrumentCombo.addItemList(par->choices,1);
+    instrumentCombo.setJustificationType(Justification::centred);
+    instrumentCombo.setTooltip(String::fromUTF8("Perfil de instrumento para afinar: "
+        "guitarra, bajo, arpa, tres cubano, cuatro puertorriqueño, "
+        "ukelele, violín o cromático"));
+    addAndMakeVisible(instrumentCombo); stripComps.push_back(&instrumentCombo);
+    instrumentAtt=std::make_unique<ComboAtt>(proc.apvts,"instrumentProfile",
+                                             instrumentCombo);
+    instrumentCombo.onChange=[this]{lastInstrumentMs=0;syncStrip();};
+    for(auto* c:stripComps)c->setVisible(false);
+    stripToggleBtn.setVisible(false);
     auto captureAB=[this](ValueTree& st,std::array<int,12>& notes){
         st=proc.apvts.copyState();
         for(int i=0;i<12;++i)notes[(size_t)i]=proc.noteState[(size_t)i].load();
     };
     auto recallAB=[this](const ValueTree& st,const std::array<int,12>& notes){
         if(!st.isValid())return;
-        proc.apvts.replaceState(st.createCopy());
+        proc.recallState(st.createCopy());
         for(int i=0;i<12;++i)proc.noteState[(size_t)i].store(notes[(size_t)i]);
         syncModeButtons(); keyboard.repaint(); repaint();
     };
@@ -352,19 +536,52 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
     latencyMode.setColour(ComboBox::textColourId,kText);
     addAndMakeVisible(latencyMode);
     latencyAtt=std::make_unique<ComboAtt>(proc.apvts,"latencyMode",latencyMode);
-    for(auto* c:{(Component*)&amount.s,(Component*)&amount.name,(Component*)&amount.value,
-                 (Component*)&throat.s,(Component*)&throat.name,(Component*)&throat.value,
-                 (Component*)&harmInterval.s,(Component*)&harmInterval.name,(Component*)&harmInterval.value,
-                 (Component*)&harmMix.s,(Component*)&harmMix.name,(Component*)&harmMix.value,
-                 (Component*)&dblAmount.s,(Component*)&dblAmount.name,(Component*)&dblAmount.value,
-                 (Component*)&empaste.s,(Component*)&empaste.name,(Component*)&empaste.value,
-                 (Component*)&doubler.b,(Component*)&latencyMode,
-                 (Component*)&abBtnA,(Component*)&abBtnB,
-                 (Component*)&latencyLabel,(Component*)&graphLabel}){
-        advancedComps.push_back(c); c->setVisible(false);
+    {
+        auto knobComps=[this](Knob& k,int page){
+            for(auto* c:{(Component*)&k.s,(Component*)&k.name,(Component*)&k.value}){
+                advancedComps.push_back(c); pageComps[page].push_back(c);
+                c->setVisible(false);
+            }
+        };
+        auto comboComps=[this](Combo& c,int page){
+            for(auto* x:{(Component*)&c.c,(Component*)&c.name}){
+                advancedComps.push_back(x); pageComps[page].push_back(x);
+                x->setVisible(false);
+            }
+        };
+        auto addPage=[this](Component* c,int page){
+            advancedComps.push_back(c); pageComps[page].push_back(c);
+            c->setVisible(false);
+        };
+        // Página 0 General (la de siempre)
+        knobComps(amount,0); knobComps(throat,0); knobComps(empaste,0);
+        knobComps(harmInterval,0); knobComps(harmMix,0); knobComps(dblAmount,0);
+        knobComps(tuneMacro,0); knobComps(naturalEmotion,0);
+        knobComps(naturalSlide,0);
+        addPage(&doubler.b,0); addPage(&latencyMode,0);
+        comboComps(detectorMode,0); comboComps(genreProfile,0);
+        addPage(&abBtnA,0); addPage(&abBtnB,0); addPage(&forgetBtn,0);
+        // Página 1 Coros + armonías diatónicas
+        comboComps(choirMode,1);
+        knobComps(choirMix,1); knobComps(choirDetune,1); knobComps(choirDelay,1);
+        knobComps(choirWidth,1); knobComps(choirFormant,1); knobComps(choirTune,1);
+        comboComps(harmonyVoicing,1); knobComps(harmNaturalize,1);
+        addPage(&choirInfo,1);
+        // Página 2 Empaste avanzado + apoyos vocales
+        knobComps(empDiffusion,2); knobComps(empWidth,2); knobComps(empTail,2);
+        comboComps(empPreset,2); comboComps(supportMode,2);
+        knobComps(supportDelay,2); knobComps(supportDetune,2);
+        knobComps(supportPan,2);
+        addPage(&empInfo,2);
+        // Comunes a las tres páginas
+        for(auto* c:{(Component*)&latencyLabel,(Component*)&graphLabel,
+                     (Component*)advPageBtns[0],(Component*)advPageBtns[1],
+                     (Component*)advPageBtns[2]}){
+            advancedComps.push_back(c); c->setVisible(false);
+        }
     }
     latencyLabel.setFont(12.0f); graphLabel.setFont(12.0f);
-    graphLabel.setText("Graph: curva en vivo (edicion por nota: en camino)",
+    graphLabel.setText(String::fromUTF8("Graph: curva en vivo (edición por nota: en camino)"),
                        dontSendNotification);
     addAndMakeVisible(latencyLabel); addAndMakeVisible(graphLabel);
 
@@ -398,19 +615,21 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
     advancedBtn.onClick=[this]{
         advancedOpen=!advancedOpen;
         advancedBtn.setButtonText(advancedOpen?"Advanced  v":"Advanced  ^");
-        for(auto* c:advancedComps)c->setVisible(advancedOpen);
+        refreshAdvancedVisibility();
         // El panel Advanced EXPANDE la ventana (no se sobrepone a perillas,
         // medidor ni teclado: ese era el solape reportado por Jorge).
         int w=getWidth();
         if(auto* c=getConstrainer())
-            c->setFixedAspectRatio(1280.0/(800+(advancedOpen?150:0)));
-        setSize(w,(int)std::round(w/1280.0*(800+(advancedOpen?150:0))));
+            c->setFixedAspectRatio(1280.0/(800+(advancedOpen?190:0)+((advancedOpen&&stripOpen)?(int)kStripH:0)));
+        setSize(w,(int)std::round(w/1280.0*(800+(advancedOpen?190:0)+((advancedOpen&&stripOpen)?(int)kStripH:0))));
         resized(); repaint();
     };
     preset.c.onChange=[this]{
-        // El selector superior es la categoria (1-Lead Vocals, fijo como
+        // El selector superior es la categoría (1-Lead Vocals, fijo como
         // en la portada); el nombre del preset va en la pantalla central.
-        applyPreset(preset.c.getSelectedItemIndex());
+        // Los valores los aplica el procesador al cambiar el parámetro
+        // (también por automatización/estado/A/B, sin bucles).
+        syncModeButtons();
     };
     // Key/Scale: repintado inmediato del teclado y de la info de escala
     auto scaleChanged=[this]{keyboard.repaint(); syncModeButtons(); repaint();};
@@ -438,7 +657,7 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
     prevPresetBtn.onClick=[stepPreset]{stepPreset(-1);};
     nextPresetBtn.onClick=[stepPreset]{stepPreset(1);};
     // Ayudas honestas de cada control visible
-    tracking.s.setTooltip("Tracking: sensibilidad de deteccion (50 = normal)");
+    tracking.s.setTooltip(String::fromUTF8("Tracking: sensibilidad de detección (50 = normal)"));
     inputType.c.setTooltip("Soprano 220-1200 Hz, Alto/Tenor 130-880, Low Male 65-520, "
                            "Instrument 80-2000, Bass 30-400");
     learnBtn.setTooltip("Learn: canta unos segundos y pulsa; elige el rango vocal");
@@ -449,24 +668,54 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
     retune.s.setTooltip("Retune Speed ms: 40-80 natural, 10-20 moderno, 0-5 efecto");
     flex.s.setTooltip("Flex Tune: tolerancia expresiva (solo Modern)");
     vibrato.s.setTooltip("Natural Vibrato: -100 aplana, +100 exagera");
-    humanize.s.setTooltip("Humanize: correccion mas suave en notas largas (solo Modern)");
-    graphModeBtn.setTooltip("Graph Mode: curva en vivo; edicion por nota en camino");
-    harmony.b.setTooltip("Harmony Player: 1 voz en v1 (intervalo/mix en Advanced); 4 voces en v2");
+    humanize.s.setTooltip(String::fromUTF8("Humanize: corrección más suave en notas largas (solo Modern)"));
+    graphModeBtn.setTooltip(String::fromUTF8("Graph Mode: curva en vivo; edición por nota en camino"));
+    harmony.b.setTooltip(String::fromUTF8("Harmony Player: armonías que siguen Key/Scale "
+                         "(voicing y naturalize en Advanced > Coros)"));
+    choirMode.c.setTooltip("Coro: Duo (1 voz), Trio (2) o Coro (6) desde tu voz");
+    choirMix.s.setTooltip("Coro Mix: nivel del coro frente a la voz principal");
+    choirDetune.s.setTooltip(String::fromUTF8("Desafinación del coro en cents entre voces (0-50)"));
+    choirDelay.s.setTooltip("Retardo del coro en ms entre voces (0-40)");
+    choirWidth.s.setTooltip(String::fromUTF8("Ancho estéreo del coro (0=centro, 100=abierto)"));
+    choirFormant.s.setTooltip("Variacion de formante por voz del coro (cuerpos distintos)");
+    choirTune.s.setTooltip(String::fromUTF8("Afinación del coro: 100 sigue la corrección, 0 suena crudo"));
+    harmonyVoicing.c.setTooltip(String::fromUTF8("Armonía: tercera/quinta/octava/acorde en la escala, "
+                                "o intervalo libre con la perilla Harm. Int"));
+    harmNaturalize.s.setTooltip(String::fromUTF8("Naturalize: micro-variación de pitch, tiempo y "
+                                "formante por armonía (menos robot)"));
+    empDiffusion.s.setTooltip(String::fromUTF8("Empaste Difusión: densidad de la difusión que pega la voz"));
+    empWidth.s.setTooltip(String::fromUTF8("Empaste Ancho: cruce estéreo (0=pegado, 100=abierto)"));
+    empTail.s.setTooltip(String::fromUTF8("Empaste Cola: cola de difusión tras la voz (0=sin cola)"));
+    empPreset.c.setTooltip(String::fromUTF8("Preset de empaste por género (Manual no toca nada)"));
+    supportMode.c.setTooltip("Apoyo: Doble pegado, Apoyo con cuerpo, "
+                             "Ad-Lib respuesta con retardo largo");
+    supportDelay.s.setTooltip("Retardo extra del apoyo en ms (0-120)");
+    supportDetune.s.setTooltip(String::fromUTF8("Desafinación del apoyo en cents (-25 a +25)"));
+    supportPan.s.setTooltip("Paneo del apoyo (-100 izquierda, +100 derecha)");
+    tuneMacro.s.setTooltip(String::fromUTF8("Afinación: macro simple natural->duro; mueve Retune, "
+                           "Amount, Flex, Humanize, Vibrato y Deslizamiento "
+                           "(valores visibles en cada perilla)"));
+    naturalEmotion.s.setTooltip(String::fromUTF8("Emoción: zona muerta expresiva en cents cerca "
+                                "de la nota (solo Modern)"));
+    naturalSlide.s.setTooltip("Deslizamiento: protege slides y scoops "
+                              "intencionales (solo Modern)");
     removeBtn.setTooltip("Keyboard Edit: activo = clic quita la nota (Remove); "
                          "inactivo = clic exime la nota (Bypass por nota)");
     bypass.b.setTooltip("Bypass global del plugin");
     latch.b.setTooltip("Latch: activo fija el estado de la tecla; inactivo, solo al pulsar");
     latencyMode.setTooltip("Recording = 12 ms (grabar/monitorear); Mix HQ = 24 ms "
-                           "(mezcla, graves mas precisos). Se aplica al instante");
-    empaste.s.setTooltip("Empaste: difusion corta que pega la voz (glue) sin ensuciar; 0 = seco");
+                           "(mezcla, graves más precisos). Se aplica al instante");
+    detectorMode.c.setTooltip(String::fromUTF8("Detector: Híbrido = YIN preciso + IA EPMO que rescata "
+        "cuando duda; YIN clásico puro; IA EPMO manda (confianza abajo)"));
+    empaste.s.setTooltip(String::fromUTF8("Empaste: difusión corta que pega la voz (glue) sin ensuciar; 0 = seco"));
     abBtnA.setTooltip("A/B: guarda y compara dos configuraciones completas");
     abBtnB.setTooltip("A/B: guarda y compara dos configuraciones completas");
-    key.c.setTooltip("Key: tonalidad de la cancion (C, C#, D...). El teclado muestra la escala");
-    scale.c.setTooltip("Scale: Mayor, Menor y demas escalas. Las notas fuera se atenúan en el teclado");
+    key.c.setTooltip(String::fromUTF8("Key: tonalidad de la canción (C, C#, D...). El teclado muestra la escala"));
+    scale.c.setTooltip(String::fromUTF8("Scale: Mayor, Menor y demás escalas. Las notas fuera se atenúan en el teclado"));
     syncModeButtons();
     setResizable(true,true);
     // Tamaño manejable en Cubase (antes 1280x800, Jorge lo vio bastante grande)
-    setResizeLimits(832,520,1536,1140);
+    setResizeLimits(832,520,1536,1400);
     if(auto* c=getConstrainer())c->setFixedAspectRatio(1280.0/800.0);
     setSize(1024,640);
     startTimerHz(15);
@@ -476,6 +725,121 @@ EPMOTuneEditor::~EPMOTuneEditor(){setLookAndFeel(nullptr);}
 void EPMOTuneEditor::setParam(const char* id,float v){
     if(auto* par=proc.apvts.getParameter(id))
         par->setValueNotifyingHost(par->convertTo0to1(v));
+}
+void EPMOTuneEditor::refreshAdvancedVisibility(){
+    for(auto* c:advancedComps)c->setVisible(false);
+    if(!advancedOpen){refreshStripVisibility();return;}
+    for(auto* c:pageComps[advancedPage])c->setVisible(true);
+    latencyLabel.setVisible(true);
+    graphLabel.setVisible(false); // el texto ya va en la curva Graph
+    for(int i=0;i<3;++i){
+        advPageBtns[i]->setVisible(true);
+        advPageBtns[i]->setToggleState(i==advancedPage,dontSendNotification);
+    }
+    refreshStripVisibility();
+}
+void EPMOTuneEditor::refreshStripVisibility(){
+    // Divulgacion progresiva: al abrir, sencillo. Advanced cerrado =
+    // vista inicial simple; la franja solo existe dentro de Advanced
+    // y solo tras tocar Funciones. El detalle del cuaderno, un paso mas.
+    bool show=advancedOpen&&stripOpen;
+    for(auto* c:stripComps)c->setVisible(show);
+    notebookDetailLabel.setVisible(show&&notebookDetail);
+    stripToggleBtn.setVisible(advancedOpen);
+    if(show)syncStrip();
+}
+void EPMOTuneEditor::syncStrip(){
+    int mode=(int)proc.apvts.getRawParameterValue("executionMode")->load();
+    for(int i=0;i<3;++i)
+        execBtns[i]->setToggleState(i==mode,dontSendNotification);
+    float retune=proc.apvts.getRawParameterValue("retuneSpeed")->load();
+    float flex=proc.apvts.getRawParameterValue("flexTune")->load();
+    float hum=proc.apvts.getRawParameterValue("humanize")->load();
+    float emp=proc.apvts.getRawParameterValue("empaste")->load();
+    bool classic=proc.apvts.getRawParameterValue("character")->load()>0.5f;
+    String how=String::fromUTF8(classic?"cuantización clásica marcada"
+               :retune<=5?"efecto duro":retune<=20?"afinación moderna"
+               :retune<=50?"afinación suave":"afinación transparente");
+    // OJO: String(float,0) en JUCE = precision completa (20.9789%);
+    // los enteros visibles van redondeados a int (auditoria 15 dic).
+    auto entero=[](float v){return String((int)std::round(v));};
+    notebookLabel.setText("Cuaderno:  "+how
+        +(classic?", vibrato aplanado":", vibrato protegido")
+        +" - empaste "+entero(emp)+" - sin chasquidos",
+        dontSendNotification);
+    notebookDetailLabel.setText(
+        "Detalle: Retune "+entero(retune)+" ms - Flex "
+        +entero(flex)+" - Humanize "+entero(hum)
+        +" - guardián silencio "
+        +entero(proc.apvts.getRawParameterValue("silenceGuard")->load())
+        +" / respiración "
+        +entero(proc.apvts.getRawParameterValue("breathGuard")->load())
+        +" - memoria local borrable, nada sale de tu computadora",
+        dontSendNotification);
+    stripFormLabel.setText("Tu forma: Retune "+entero(retune)
+        +" - Flex "+entero(flex)
+        +" - Humanize "+entero(hum),dontSendNotification);
+    stripConfLabel.setText("Confianza IA - voz   "
+        +String(proc.aiVoicing.load()*100.0f,1)+" %",dontSendNotification);
+    // Guardián: valor real junto a cada slider (parámetro, no adorno)
+    guardSilenceValue.setText(
+        entero(proc.apvts.getRawParameterValue("silenceGuard")->load())+"%",
+        dontSendNotification);
+    guardBreathValue.setText(
+        entero(proc.apvts.getRawParameterValue("breathGuard")->load())+"%",
+        dontSendNotification);
+    updateInstrumentReading();
+}
+void EPMOTuneEditor::updateInstrumentReading(){
+    int mode=(int)proc.apvts.getRawParameterValue("executionMode")->load();
+    if(mode!=1){
+        instrumentReading.setText(String::fromUTF8(
+            "Elige Instrumento arriba para afinar con guía de cuerda, "
+            "cents y tensión (el sonido no se toca)."),
+            dontSendNotification);
+        return;
+    }
+    // Análisis real con InstrumentTuner (FFT) en el hilo de mensajes,
+    // como mucho cada 120 ms y solo con la franja abierta.
+    auto now=Time::getMillisecondCounter();
+    if(now-lastInstrumentMs<120)return;
+    lastInstrumentMs=now;
+    auto r=proc.analyzeInstrument();
+    int idx=jlimit(0,7,(int)proc.apvts.getRawParameterValue(
+                        "instrumentProfile")->load());
+    const auto& profile=EPMOTuneProcessor::basicInstrumentProfiles()[(size_t)idx];
+    if(!r.valid||r.stringIndex<0){
+        instrumentReading.setText(
+            String::fromUTF8(profile.name.c_str())
+            +String::fromUTF8(" - toca una cuerda al aire, fuerza "
+                              "normal, y deja que suene…"),
+            dontSendNotification);
+        instrumentReading.setTooltip(String::fromUTF8(profile.note.c_str()));
+        return;
+    }
+    const auto& str=profile.strings[(size_t)r.stringIndex];
+    String cents=(r.cents>0?"+":"")+String((int)std::round(r.cents));
+    // Guía corta visible; la guía completa de tensión va en el tooltip.
+    double a=std::abs(r.cents);
+    String guide=String::fromUTF8(a<=3?"Afinada, no tocar"
+        :a<=5?(r.cents<0?"Tensar un pelo":"Aflojar un pelo y subir")
+        :a<=15?(r.cents<0?"Tensar muy poco":"Aflojar un poco y subir")
+        :a<=40?(r.cents<0?"Tensar en pasos pequeños"
+                         :"Aflojar y volver subiendo")
+        :a<=100?(r.cents<0?"Está baja: tensar por pasos"
+                          :"Está alta: aflojar y subir")
+        :"Lejos: confirma la cuerda y acércate por pasos");
+    instrumentReading.setText(
+        String::fromUTF8(profile.name.c_str())+" · "
+        +String::fromUTF8(str.label.c_str())+" "
+        +String(epmo2::instrumentos::noteName(str.midi))+" · "
+        +String(r.hz,1)+" Hz · "+cents+" cents · "+guide,
+        dontSendNotification);
+    instrumentReading.setTooltip(
+        String::fromUTF8(r.guidance.c_str())
+        +String::fromUTF8(" Tensión orientativa ")
+        +String(r.tensionChangePct,1)+"%. "
+        +String::fromUTF8(profile.note.c_str()));
 }
 void EPMOTuneEditor::syncModeButtons(){
     bool graph=proc.apvts.getRawParameterValue("mode")->load()>0.5f;
@@ -487,23 +851,24 @@ void EPMOTuneEditor::syncModeButtons(){
     // Classic: Flex/Humanize/Natural Vibrato NO aplican (cuantizacion
     // dura clasica). Se atenúan y se desactivan con su razon visible,
     // nunca fingir que ejecutan. En Modern vuelven activos al instante.
-    for(auto* k:{&flex,&humanize,&vibrato,&formant,&transpose,&throat}){
+    for(auto* k:{&flex,&humanize,&vibrato,&formant,&transpose,&throat,
+                 &naturalEmotion,&naturalSlide}){
         k->s.setEnabled(!classic);
         k->s.setAlpha(classic?0.35f:1.0f);
         k->name.setAlpha(classic?0.35f:1.0f);
         k->value.setAlpha(classic?0.35f:1.0f);
     }
-    flex.s.setTooltip(classic?"Flex Tune: no aplica en Classic (cuantizacion dura)"
-                              :"Flex Tune: tolerancia expresiva cerca de la nota");
-    humanize.s.setTooltip(classic?"Humanize: no aplica en Classic (cuantizacion dura)"
-                                  :"Humanize: correccion mas suave en notas largas");
+    flex.s.setTooltip(String::fromUTF8(classic?"Flex Tune: no aplica en Classic (cuantización dura)"
+                              :"Flex Tune: tolerancia expresiva cerca de la nota"));
+    humanize.s.setTooltip(String::fromUTF8(classic?"Humanize: no aplica en Classic (cuantización dura)"
+                                  :"Humanize: corrección más suave en notas largas"));
     vibrato.s.setTooltip(classic?"Natural Vibrato: no aplica en Classic (vibrato aplanado)"
                                  :"Natural Vibrato: -100 aplana, +100 preserva/exagera");
     modernBtn.setTooltip("Modern: transparente y musical; Flex, Humanize y "
                          "vibrato natural activos, formante neutro");
-    classicBtn.setTooltip("Classic: autotune clasico marcado; retune corto con "
-                          "escalon, cuantizacion dura, formante que sigue a la "
-                          "correccion y empaste propio");
+    classicBtn.setTooltip(String::fromUTF8("Classic: autotune clásico marcado; retune corto con "
+                          "escalón, cuantización dura, formante que sigue a la "
+                          "corrección y empaste propio"));
     bool removeMode=proc.apvts.getRawParameterValue("keyboardEdit")->load()>0.5f;
     removeBtn.setToggleState(removeMode,dontSendNotification);
     removeBtn.setButtonText(removeMode?"Remove":"Exempt");
@@ -522,9 +887,24 @@ void EPMOTuneEditor::syncModeButtons(){
         if(EPMOTuneProcessor::scaleContains(i,scale)&&proc.noteState[(size_t)pc].load()!=2)
             notes+=String(names[pc])+" ";
     }
+    String autoKeyInfo;
+    if(proc.autoKeyTopKey[0].load()>=0){
+        autoKeyInfo="   |   Auto Key:";
+        for(int i=0;i<3;++i){
+            int k=proc.autoKeyTopKey[(size_t)i].load();
+            int s=proc.autoKeyTopScale[(size_t)i].load();
+            float conf=proc.autoKeyTopConf[(size_t)i].load();
+            if(k<0)continue;
+            autoKeyInfo+=" "+String(names[k])+(s==2?" Menor ":" Mayor ")
+                        +String((int)std::round(conf))+"%"+(i<2?" ·":"");
+        }
+    }
+    scaleInfo.setFont(Font(FontOptions(
+        (autoKeyInfo.isEmpty()?15.0f:12.0f)*getWidth()/1280.0f,Font::bold)));
     scaleInfo.setText("Key: "+String(names[key])+"   Scale: "+scaleName+"   Notas: "+notes.trim()
                       +(classic?"   |   Classic: Flex/Humanize/Vibrato/Formant/Transpose no aplican"
-                               :"   |   Modern: todos los controles activos"),
+                               :"   |   Modern: todos los controles activos")
+                      +autoKeyInfo,
                       dontSendNotification);
 }
 void EPMOTuneEditor::setupKnob(Knob& k,const char* id,const char* label){
@@ -532,7 +912,7 @@ void EPMOTuneEditor::setupKnob(Knob& k,const char* id,const char* label){
     k.s.setTextBoxStyle(Slider::NoTextBox,false,0,0);
     k.s.setRotaryParameters(MathConstants<float>::pi*1.25f,
                             MathConstants<float>::pi*2.75f,true);
-    k.name.setText(label,dontSendNotification);
+    k.name.setText(String::fromUTF8(label),dontSendNotification);
     k.name.setJustificationType(Justification::centred);
     k.value.setJustificationType(Justification::centred);
     k.value.setColour(Label::textColourId,kRed);
@@ -542,17 +922,50 @@ void EPMOTuneEditor::setupKnob(Knob& k,const char* id,const char* label){
         float v=proc.apvts.getRawParameterValue(id)->load();
         String sid=id;
         String t=sid=="detune"?String(v,1)+"Hz "+String((int)std::round(1200*std::log2(v/440.0)))+"c":
-                 sid=="mix"||sid=="amount"?String(v,0)+"%":
-                 sid=="naturalVibrato"?String(v/100.0f,1):String(v,0);
+                 sid=="mix"||sid=="amount"?String((int)std::round(v))+"%":
+                 sid=="naturalVibrato"?String(v/100.0f,1)
+                                      :String((int)std::round(v));
         k.value.setText(t,dontSendNotification);
     };
     k.s.onValueChange();
+    knobRegistry.push_back({&k,id});
+}
+void EPMOTuneEditor::syncKnobsFromParams(){
+    // Perilla y etiqueta = parámetro real. El attachment normalmente
+    // ya lo hace; esto garantiza la coherencia visual tras aplicar
+    // preset/género/empaste diferido (automatización/estado/A/B),
+    // donde la captura ui-19 mostró perillas con valores viejos.
+    for(auto& entry:knobRegistry){
+        Knob* k=entry.first; const char* id=entry.second;
+        if(k->s.isMouseButtonDown())continue; // no pelear con el gesto
+        float v=proc.apvts.getRawParameterValue(id)->load();
+        if(std::abs(k->s.getValue()-v)>0.001){
+            k->s.setValue(v,dontSendNotification);
+            k->s.repaint();
+        }
+        // Etiqueta siempre desde el parámetro (la macro no: su
+        // onValueChange aplica el mapeo, no solo rotula).
+        if(String(id)=="tuneMacro")
+            k->value.setText(String((int)std::round(v))+"%",
+                             dontSendNotification);
+        else if(k->s.onValueChange)
+            k->s.onValueChange();
+    }
+    // Guardián de la franja, igual criterio.
+    auto syncGuard=[this](Slider& sl,const char* id){
+        if(sl.isMouseButtonDown())return;
+        float v=proc.apvts.getRawParameterValue(id)->load();
+        if(std::abs(sl.getValue()-v)>0.001)
+            sl.setValue(v,dontSendNotification);
+    };
+    syncGuard(guardSilenceSlider,"silenceGuard");
+    syncGuard(guardBreathSlider,"breathGuard");
 }
 void EPMOTuneEditor::setupCombo(Combo& c,const char* id,const char* label){
     if(auto* par=dynamic_cast<AudioParameterChoice*>(proc.apvts.getParameter(id)))
         c.c.addItemList(par->choices,1);
     c.c.setJustificationType(Justification::centred);
-    c.name.setText(label,dontSendNotification);
+    c.name.setText(String::fromUTF8(label),dontSendNotification);
     c.name.setJustificationType(Justification::centred);
     addAndMakeVisible(c.c);addAndMakeVisible(c.name);
     c.att=std::make_unique<ComboAtt>(proc.apvts,id,c.c);
@@ -570,36 +983,28 @@ void EPMOTuneEditor::placeKnob(Knob& k,float cx,float cy,float d,float sc){
     k.s.setBounds(S(cx-d/2-10),S(cy-d/2-10),S(d+20),S(d+20));
     bool big=d>90;
     float nameH=big?22:17, valH=big?20:16;
-    float nameW=big?jmax(d*1.7f,190.0f):64.0f;
+    float nameW=big?jmax(d*1.7f,190.0f):104.0f;
     k.name.setFont(Font(FontOptions((big?16.0f:12.5f)*sc)));
     k.value.setFont(Font(FontOptions((big?15.0f:12.5f)*sc)));
     k.name.setBounds(S(cx-nameW/2),S(cy-d/2-nameH-13),S(nameW),S(nameH));
     k.value.setBounds(S(cx-50),S(cy+d/2+11),S(100),S(valH));
 }
-void EPMOTuneEditor::applyPreset(int idx){
-    // retune ms, flex, humanize, vibrato, amount, character, empaste
-    // Rangos musicales: 0-5 efecto duro, 10-20 moderno, 40-80 transparente.
-    // Valores por genero de la investigacion (tabla 5.1): urbano 5-20 ms,
-    // pop/R&B 10-25, natural 25-50, balada 50-100, efecto duro 0-5 Classic.
-    static const float presets[9][7]={
-        {20,25,30,0,100,0,25},{12,15,15,0,100,0,35},{3,0,0,0,100,1,40},
-        {0,0,0,0,100,1,45},{18,25,30,10,95,0,20},{15,30,40,20,95,0,35},
-        {20,20,30,10,95,0,25},{60,45,50,30,90,0,15},{0,0,0,0,100,1,50}};
-    if(idx<0||idx>8)return;
-    setParam("retuneSpeed",presets[idx][0]);setParam("flexTune",presets[idx][1]);
-    setParam("humanize",presets[idx][2]);setParam("naturalVibrato",presets[idx][3]);
-    setParam("amount",presets[idx][4]);setParam("character",presets[idx][5]);
-    setParam("empaste",presets[idx][6]);
-    syncModeButtons();
-}
 void EPMOTuneEditor::timerCallback(){
     keyboard.refresh();
+    syncKnobsFromParams();
     syncModeButtons(); // Key/Scale/notas siempre al día en la barra inferior
     if(proc.apvts.getRawParameterValue("mode")->load()>0.5f)repaint();
+    if(advancedOpen&&stripOpen){syncStrip();repaint();}
     double ms=1000.0*proc.latencySamples()/jmax(1.0,proc.getSampleRate());
-    latencyLabel.setText("Latencia del plugin: "+String(proc.latencySamples())
-        +" muestras ("+String(ms,1)+" ms) + buffer de la interfaz"
-        " - Recording 12 ms / Mix HQ 24 ms",
+    latencyLabel.setText("Latencia: "+String(proc.latencySamples())
+        +" muestras ("+String(ms,1)+" ms)"
+        "  |  IA EPMO confianza "
+        +String((int)std::round(proc.aiConfidence.load()*100.0f))
+        +"% voz "+String((int)std::round(proc.aiVoicing.load()*100.0f))+"%"
+        +(proc.learnedMeanHz.load()>0
+            ? "  |  perfil ~"
+              +String((int)std::round(proc.learnedMeanHz.load()))+" Hz"
+            : String()),
         dontSendNotification);
 }
 void EPMOTuneEditor::paint(Graphics& g){
@@ -668,7 +1073,7 @@ void EPMOTuneEditor::paint(Graphics& g){
     g.drawText("Harmony Player",Rectangle<float>(S(588),S(150),S(104),S(20)),
                Justification::centred);
     // pestaña Advanced (sobre la barra del teclado, sin tocar el medidor)
-    float yOff=advancedOpen?150.0f:0.0f;
+    float yOff=(advancedOpen?190.0f:0.0f)+((advancedOpen&&stripOpen)?kStripH:0.0f);
     Path tab;
     tab.startNewSubPath(S(566),S(632+yOff));
     tab.quadraticTo(S(600),S(600+yOff),S(640),S(600+yOff));
@@ -700,16 +1105,63 @@ void EPMOTuneEditor::paint(Graphics& g){
         }
         g.setColour(kRed); g.strokePath(curve,PathStrokeType(1.6f));
         g.setColour(kMuted); g.setFont(11.0f*sc);
-        g.drawText("Graph en vivo - edicion por nota en camino",
+        g.drawText(String::fromUTF8("Graph en vivo - edición por nota en camino"),
                    gr.withHeight(S(16)),Justification::centred);
     }
     // panel Advanced desplegado: franja propia 600..750 (ventana expandida),
     // no tapa perillas ni medidor
     if(advancedOpen){
         g.setColour(Colour(0xf0141618));
-        g.fillRoundedRectangle(S(40),S(602),S(1200),S(146),S(10));
+        g.fillRoundedRectangle(S(40),S(602),S(1200),S(186),S(10));
         g.setColour(Colour(0x33ffffff));
-        g.drawRoundedRectangle(S(40),S(602),S(1200),S(146),S(10),1.0f);
+        g.drawRoundedRectangle(S(40),S(602),S(1200),S(186),S(10),1.0f);
+    }
+    // Franja de funciones (solo si Jorge la abrió): panel propio bajo
+    // Advanced, presencia tal cual, nada se mueve ni se tapa.
+    if(advancedOpen&&stripOpen){
+        g.setColour(Colour(0xf0141618));
+        g.fillRoundedRectangle(S(40),S(796),S(1200),S(152),S(10));
+        g.setColour(Colour(0x33ffffff));
+        g.drawRoundedRectangle(S(40),S(796),S(1200),S(152),S(10),1.0f);
+        // Guardián: puntos que reflejan valor y estado reales.
+        // Silencio: relleno según valor; anillo blanco si el fondo está
+        // cerrado ahora (ganancia ~0). En Instrumento/Bypass el guardián
+        // no toca la salida: el punto solo muestra el valor.
+        float silV=proc.apvts.getRawParameterValue("silenceGuard")->load();
+        float breV=proc.apvts.getRawParameterValue("breathGuard")->load();
+        bool untouched=proc.apvts.getRawParameterValue("bypass")->load()>0.5f
+            ||(int)proc.apvts.getRawParameterValue("executionMode")->load()==1;
+        auto guardDot=[&](float cx,float cy,float value,bool active){
+            if(value<=0.5f){
+                g.setColour(Colour(0xff777d83));
+                g.drawEllipse(S(cx-5),S(cy-5),S(10),S(10),1.2f);
+                return;
+            }
+            float alpha=active?1.0f:0.30f+0.70f*value/100.0f;
+            g.setColour(kRed.withAlpha(alpha));
+            g.fillEllipse(S(cx-5),S(cy-5),S(10),S(10));
+            if(active){
+                g.setColour(Colours::white);
+                g.drawEllipse(S(cx-7),S(cy-7),S(14),S(14),1.4f);
+            }
+        };
+        guardDot(409,833,silV,
+                 !untouched&&proc.silenceGuardGain.load()<0.5f);
+        guardDot(409,855,breV,proc.breathActive.load());
+        // Confianza IA: barra fina roja
+        float conf=jlimit(0.0f,1.0f,proc.aiVoicing.load());
+        g.setColour(Colour(0x33ffffff));
+        g.fillRoundedRectangle(S(660),S(840),S(220),S(8),S(4));
+        g.setColour(kRed);
+        if(conf>0.01f)
+            g.fillRoundedRectangle(S(660),S(840),S(220*conf),S(8),S(4));
+        // Memoria local
+        g.setColour(kMuted); g.setFont(13.0f*sc);
+        g.drawText("local",Rectangle<float>(S(1112),S(834),S(50),S(18)),
+                   Justification::centredLeft);
+        g.setColour(Colour(0x22ffffff));
+        g.drawLine(S(60),S(866),S(1220),S(866),0.8f);
+        g.drawLine(S(60),S(902),S(1220),S(902),0.8f);
     }
     g.restoreState();
 }
@@ -753,22 +1205,95 @@ void EPMOTuneEditor::resized(){
     placeKnob(vibrato,912,420,116,sc);
     placeKnob(humanize,1105,352,132,sc);
     meter.setBounds(B(640-160,400-160,320,320));
-    // Advanced: franja expandida 602..748, todo dentro sin solapes
-    float yOff=advancedOpen?150.0f:0.0f;
+    // Advanced: franja expandida 602..788, todo dentro sin solapes
+    float yOff=(advancedOpen?190.0f:0.0f)+((advancedOpen&&stripOpen)?kStripH:0.0f);
     advancedBtn.setBounds(B(590,604+yOff,100,26));
     if(advancedOpen){
-        graphLabel.setBounds(B(850,610,380,18));
-        latencyLabel.setBounds(B(70,728,900,18));
-        placeKnob(amount,150,668,52,sc);
-        placeKnob(throat,270,668,52,sc);
-        placeKnob(empaste,390,668,52,sc);
-        placeKnob(harmInterval,510,668,52,sc);
-        placeKnob(harmMix,630,668,52,sc);
-        placeKnob(dblAmount,750,668,52,sc);
-        doubler.b.setBounds(B(830,662,104,32));
-        latencyMode.setBounds(B(950,662,170,32));
-        abBtnA.setBounds(B(1140,662,40,32));
-        abBtnB.setBounds(B(1188,662,40,32));
+        latencyLabel.setBounds(B(70,762,900,18));
+        // Pestañas Advanced: General | Coros | Empaste (misma franja,
+        // sin tapar perillas ni teclado)
+        advPageBtns[0]->setBounds(B(880,606,104,24));
+        advPageBtns[1]->setBounds(B(990,606,104,24));
+        advPageBtns[2]->setBounds(B(1100,606,104,24));
+        // Página 0 General: macro + Natural + lo de siempre, sin solapes
+        placeKnob(tuneMacro,120,690,52,sc);
+        placeKnob(amount,225,690,52,sc);
+        placeKnob(throat,330,690,52,sc);
+        placeKnob(empaste,435,690,52,sc);
+        placeKnob(naturalEmotion,540,690,52,sc);
+        placeKnob(naturalSlide,645,690,52,sc);
+        placeKnob(harmInterval,750,690,52,sc);
+        placeKnob(harmMix,855,690,52,sc);
+        placeKnob(dblAmount,960,690,52,sc);
+        doubler.b.setBounds(B(908,746,104,22));
+        latencyMode.setBounds(B(1035,660,175,30));
+        detectorMode.name.setFont(13.0f*sc);
+        detectorMode.name.setBounds(B(60,608,120,18));
+        detectorMode.c.setBounds(B(185,602,200,28));
+        genreProfile.name.setFont(13.0f*sc);
+        genreProfile.name.setBounds(B(400,608,110,18));
+        genreProfile.c.setBounds(B(515,602,200,28));
+        forgetBtn.setBounds(B(730,602,130,28));
+        abBtnA.setBounds(B(1060,700,40,30));
+        abBtnB.setBounds(B(1108,700,40,30));
+        // Página 1 Coros + armonías
+        choirMode.name.setFont(13.0f*sc);
+        choirMode.name.setBounds(B(60,654,130,18));
+        choirMode.c.setBounds(B(60,674,130,30));
+        placeKnob(choirMix,265,690,52,sc);
+        placeKnob(choirDetune,380,690,52,sc);
+        placeKnob(choirDelay,495,690,52,sc);
+        placeKnob(choirWidth,610,690,52,sc);
+        placeKnob(choirFormant,725,690,52,sc);
+        placeKnob(choirTune,840,690,52,sc);
+        harmonyVoicing.name.setFont(13.0f*sc);
+        harmonyVoicing.name.setBounds(B(915,654,170,18));
+        harmonyVoicing.c.setBounds(B(915,674,170,30));
+        placeKnob(harmNaturalize,1160,690,52,sc);
+        choirInfo.setBounds(B(60,742,1150,18));
+        // Página 2 Empaste avanzado + apoyos
+        placeKnob(empDiffusion,150,690,52,sc);
+        placeKnob(empWidth,270,690,52,sc);
+        placeKnob(empTail,390,690,52,sc);
+        empPreset.name.setFont(13.0f*sc);
+        empPreset.name.setBounds(B(460,654,170,18));
+        empPreset.c.setBounds(B(460,674,170,30));
+        supportMode.name.setFont(13.0f*sc);
+        supportMode.name.setBounds(B(650,654,195,18));
+        supportMode.c.setBounds(B(650,674,195,30));
+        placeKnob(supportDelay,905,690,52,sc);
+        placeKnob(supportDetune,1025,690,52,sc);
+        placeKnob(supportPan,1145,690,52,sc);
+        empInfo.setBounds(B(60,742,1150,18));
+        stripToggleBtn.setBounds(B(1080,758,130,22));
+        if(stripOpen){
+            // Franja 796..948: ejecución/guardián/confianza/memoria,
+            // fila de instrumento y cuaderno, sin solapes.
+            stripExecLabel.setBounds(B(60,804,120,18));
+            execBtns[0]->setBounds(B(60,826,70,26));
+            execBtns[1]->setBounds(B(132,826,110,26));
+            execBtns[2]->setBounds(B(244,826,70,26));
+            stripGuardLabel.setBounds(B(404,804,120,18));
+            guardSilenceLabel.setBounds(B(418,824,84,18));
+            guardSilenceSlider.setBounds(B(504,824,92,18));
+            guardSilenceValue.setBounds(B(598,824,44,18));
+            guardBreathLabel.setBounds(B(418,846,84,18));
+            guardBreathSlider.setBounds(B(504,846,92,18));
+            guardBreathValue.setBounds(B(598,846,44,18));
+            stripConfLabel.setBounds(B(660,804,260,18));
+            stripMemLabel.setBounds(B(1000,804,120,18));
+            stripForgetBtn.setBounds(B(1000,826,104,26));
+            instrumentLabel.setBounds(B(60,874,104,20));
+            instrumentCombo.setBounds(B(166,870,196,26));
+            instrumentReading.setFont(Font(FontOptions(13.5f*sc,Font::bold)));
+            instrumentReading.setBounds(B(376,872,844,22));
+            notebookLabel.setFont(Font(FontOptions(13.5f*sc,Font::bold)));
+            notebookLabel.setBounds(B(60,908,630,20));
+            notebookBtn.setBounds(B(700,906,120,24));
+            stripFormLabel.setBounds(B(840,908,380,20));
+            notebookDetailLabel.setBounds(B(60,928,1160,16));
+            notebookDetailLabel.setFont(Font(FontOptions(11.5f*sc)));
+        }
     }
     // Barra teclado + piano: botones e info sin encimarse
     bypass.b.setBounds(B(24,640+yOff,84,24));

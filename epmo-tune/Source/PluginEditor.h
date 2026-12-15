@@ -22,7 +22,7 @@ class MeterComponent : public juce::Component, public juce::TooltipClient,
 public:
     explicit MeterComponent(EPMOTuneProcessor& p):proc(p){startTimerHz(30);}
     juce::String getTooltip() override {
-        return "Hold: clic para congelar la nota y la desviacion"; }
+        return juce::String::fromUTF8("Hold: clic para congelar la nota y la desviación"); }
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
 private:
@@ -54,7 +54,6 @@ public:
     void resized() override;
 private:
     void timerCallback() override;
-    void applyPreset(int idx);
     void syncModeButtons();
     void setParam(const char* id,float v);
     EPMOTuneProcessor& proc;
@@ -63,6 +62,30 @@ private:
     MeterComponent meter;
     KeyboardComponent keyboard;
     bool advancedOpen=false;
+    // Franja de funciones: divulgacion progresiva (orden de Jorge
+    // 15 dic 2026): oculta por defecto, lo basico es lo mejor; sale
+    // solo al interactuar (boton Funciones dentro de Advanced).
+    bool stripOpen=false, notebookDetail=false;
+    juce::TextButton stripToggleBtn{"Funciones +"};
+    juce::TextButton execVozBtn{"Voz"},execInstBtn{"Instrumento"},
+                     execOidoBtn{juce::String::fromUTF8("Oído")};
+    juce::TextButton* execBtns[3]={&execVozBtn,&execInstBtn,&execOidoBtn};
+    juce::TextButton stripForgetBtn{"Olvidar"};
+    juce::TextButton notebookBtn{"Ver / ajustar"};
+    juce::Label stripExecLabel,stripGuardLabel,stripConfLabel,
+                stripMemLabel,notebookLabel,notebookDetailLabel,stripFormLabel;
+    // Guardián ajustable en la franja (silencio/respiración reales)
+    juce::Label guardSilenceLabel,guardBreathLabel,
+                guardSilenceValue,guardBreathValue;
+    juce::Slider guardSilenceSlider,guardBreathSlider;
+    // Afinador de instrumentos dentro de Funciones (selector + lectura)
+    juce::Label instrumentLabel,instrumentReading;
+    juce::ComboBox instrumentCombo;
+    juce::int64 lastInstrumentMs=0;
+    std::vector<juce::Component*> stripComps;
+    void refreshStripVisibility();
+    void syncStrip();
+    void updateInstrumentReading();
 
     using SliderAtt=juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAtt=juce::AudioProcessorValueTreeState::ComboBoxAttachment;
@@ -73,7 +96,14 @@ private:
 
     Knob tracking,formant,transpose,detune,mix,retune,flex,vibrato,humanize;
     Knob amount,throat,harmInterval,harmMix,dblAmount,empaste;
+    // Empaste avanzado / coros / armonías / apoyos (14 dic noche)
+    Knob empDiffusion,empWidth,empTail;
+    Knob choirMix,choirDetune,choirDelay,choirWidth,choirFormant,choirTune;
+    Knob harmNaturalize,supportDelay,supportDetune,supportPan;
+    Knob tuneMacro,naturalEmotion,naturalSlide;
+    bool applyingMacro=false;
     Combo inputType,key,scale,preset;
+    Combo empPreset,choirMode,harmonyVoicing,supportMode,detectorMode,genreProfile;
     Btn harmony,bypass,latch,doubler;
     juce::TextButton learnBtn{"Learn"},autoKeyBtn{"Auto Key"},advancedBtn{"Advanced  ^"};
     juce::TextButton autoModeBtn{"Auto Mode"},graphModeBtn{"Graph Mode"};
@@ -81,15 +111,33 @@ private:
     juce::TextButton removeBtn{"Remove"};
     juce::TextButton prevPresetBtn{"<"},nextPresetBtn{">"};
     juce::TextButton abBtnA{"A"},abBtnB{"B"};
+    juce::TextButton forgetBtn{"Olvidar perfil"};
     juce::ValueTree abStateA,abStateB;
     std::array<int,12> abNotesA{},abNotesB{};
     bool abIsB=false,abHasB=false;
     juce::Label scaleInfo;
     juce::TooltipWindow tooltipWindow{this,1500};
     juce::ComboBox latencyMode; std::unique_ptr<ComboAtt> latencyAtt;
+    std::unique_ptr<SliderAtt> guardSilenceAtt,guardBreathAtt;
+    std::unique_ptr<ComboAtt> instrumentAtt;
     juce::Label latencyLabel,graphLabel,presetName,displayName;
+    juce::TextButton advPageGeneral{"General"},advPageCoros{"Coros"},
+                     advPageEmpaste{"Empaste"};
+    juce::TextButton* advPageBtns[3]={&advPageGeneral,&advPageCoros,
+                                      &advPageEmpaste};
+    int advancedPage=0;
+    juce::Label choirInfo,empInfo;
     std::vector<juce::Component*> advancedComps;
+    std::vector<juce::Component*> pageComps[3];
+    void refreshAdvancedVisibility();
+    // Preset/género/empaste aplican en el procesador (también por
+    // automatización/estado/A/B); el editor solo refleja.
 
+    // Registro perilla->parámetro para sincronizar en el timer: tras
+    // aplicar preset/género/empaste por automatización/estado/A/B la
+    // perilla y su etiqueta deben reflejar el parámetro real.
+    std::vector<std::pair<Knob*,const char*>> knobRegistry;
+    void syncKnobsFromParams();
     void setupKnob(Knob&,const char* id,const char* label);
     void setupCombo(Combo&,const char* id,const char* label);
     void setupBtn(Btn&,const char* id,const char* label);
