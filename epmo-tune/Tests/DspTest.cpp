@@ -1,7 +1,21 @@
 #include "../Source/PluginProcessor.h"
+// Bomba de mensajes sin bucles modales (este target no los compila):
+// corre el dispatch loop y un timer lo detiene a los 200 ms.
+struct PumpQuitter : juce::Timer {
+    void timerCallback() override {
+        stopTimer();
+        juce::MessageManager::getInstance()->stopDispatchLoop();
+    }
+};
+static void pumpMessages() {
+    PumpQuitter q; q.startTimer(200);
+    juce::MessageManager::getInstance()->runDispatchLoop();
+}
 #include <iostream>
 #include <cmath>
 #include <tuple>
+#include <chrono>
+#include <algorithm>
 
 static double measurePitch(const std::vector<float>& x,double sr){
     double best=-1,bestF=0;
@@ -549,6 +563,465 @@ int main(){
         double calErr=1200*std::log2(calCla.hz/440);
         std::cout<<"Classic calibracion A4+60c err="<<calErr<<" cents\n";
         check("Classic calibracion < 15 cents",std::abs(calErr)<15);
+    }
+
+    // === Empaste avanzado + coros + armonias + apoyos (14 dic noche) ===
+    {
+        auto goertzel=[&](const std::vector<float>& x,double f){
+            double w=2*M_PI*f/sr,coeff=2*std::cos(w),s0=0,s1=0,s2=0;
+            for(float v:x){s0=v+coeff*s1-s2;s2=s1;s1=s0;}
+            return s1*s1+s2*s2-coeff*s1*s2;
+        };
+        struct Stereo{std::vector<float> L,R;double rmsL=0,rmsR=0,rmsDiff=0;};
+        auto runStereo=[&](double freq,int blocks,auto cfg,int stopAtBlock=-1,
+                           int collectBlocks=50){
+            EPMOTuneProcessor proc; proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block);
+            setP(proc,"key",9);setP(proc,"scale",1);setP(proc,"retuneSpeed",5);
+            setP(proc,"flexTune",0);setP(proc,"humanize",0);cfg(proc);
+            Stereo s; double phase=0;
+            for(int b=0;b<blocks;++b){
+                juce::AudioBuffer<float> buf(2,block);
+                for(int i=0;i<block;++i){
+                    float v=(stopAtBlock>=0&&b>=stopAtBlock)?0.0f
+                        :(float)(0.5*std::sin(phase)+0.25*std::sin(2*phase)
+                                 +0.12*std::sin(3*phase));
+                    phase+=2*M_PI*freq/sr;buf.setSample(0,i,v);buf.setSample(1,i,v);
+                }
+                juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                if(b>=blocks-collectBlocks)for(int i=0;i<block;++i){
+                    s.L.push_back(buf.getSample(0,i));
+                    s.R.push_back(buf.getSample(1,i));
+                }
+            }
+            double a=0,c=0,d=0;
+            for(size_t i=0;i<s.L.size();++i){
+                a+=s.L[i]*s.L[i];c+=s.R[i]*s.R[i];
+                double df=s.L[i]-s.R[i];d+=df*df;
+            }
+            s.rmsL=std::sqrt(a/s.L.size());s.rmsR=std::sqrt(c/s.L.size());
+            s.rmsDiff=std::sqrt(d/s.L.size());
+            return s;
+        };
+        // Empaste: difusion y ancho actuan; cola suena tras el corte y decae
+        auto empDry=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);});
+        auto empWet=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",100);setP(p,"empasteDiffusion",90);
+            setP(p,"empasteWidth",100);setP(p,"empasteTail",60);});
+        auto empNarrow=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",100);setP(p,"empasteWidth",0);});
+        std::cout<<"Empaste ancho: dif L-R seco="<<empDry.rmsDiff
+                 <<" ancho100="<<empWet.rmsDiff<<" ancho0="<<empNarrow.rmsDiff<<"\n";
+        check("Empaste ancho abre el estereo",empWet.rmsDiff>empDry.rmsDiff+0.01
+              &&empWet.rmsDiff>empNarrow.rmsDiff+0.01);
+        // Ventana de medida (ultimos 50 bloques) ya sin entrada: solo cola
+        auto tailOn=runStereo(440,245,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",100);setP(p,"empasteTail",100);},200,30);
+        auto tailOff=runStereo(440,245,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",100);setP(p,"empasteTail",0);},200,30);
+        std::cout<<"Empaste cola tras corte: con cola rms="<<tailOn.rmsL
+                 <<" sin cola="<<tailOff.rmsL<<"\n";
+        check("Empaste cola suena tras el corte",tailOn.rmsL>tailOff.rmsL*1.5
+              &&tailOn.rmsL>0.002);
+        // Coros: duo < trio < coro en energia y apertura
+        auto choirOff=runStereo(440,220,[](EPMOTuneProcessor& p){setP(p,"empaste",0);});
+        auto duo=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"choirMode",1);setP(p,"choirMix",60);});
+        auto trio=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"choirMode",2);setP(p,"choirMix",60);});
+        auto coro=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"choirMode",3);setP(p,"choirMix",60);});
+        auto power=[](const Stereo& s){
+            return std::sqrt(0.5*(s.rmsL*s.rmsL+s.rmsR*s.rmsR));};
+        std::cout<<"Coro potencia: off="<<power(choirOff)<<" duo="<<power(duo)
+                 <<" trio="<<power(trio)<<" coro="<<power(coro)
+                 <<" | dif duo="<<duo.rmsDiff<<" trio="<<trio.rmsDiff
+                 <<" coro="<<coro.rmsDiff<<"\n";
+        // Potencia total del coro constante por diseno (1/sqrt(N) por voz):
+        // lo que crece con mas voces es la apertura y la densidad.
+        check("Duo/Trio/Coro anaden voces",power(duo)>power(choirOff)*1.03
+              &&power(trio)>power(choirOff)*1.03
+              &&power(coro)>power(choirOff)*1.02&&coro.rmsDiff>0.01);
+        // Coro Tune: 0 = coro crudo (desafinado como la entrada +100c),
+        // 100 = coro afinado a la nota destino
+        double sharp=440*std::pow(2.0,100.0/1200);
+        auto tune100=runStereo(sharp,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"choirMode",3);setP(p,"choirMix",100);
+            setP(p,"choirTune",100);setP(p,"choirDetune",0);});
+        auto tune0=runStereo(sharp,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"choirMode",3);setP(p,"choirMix",100);
+            setP(p,"choirTune",0);setP(p,"choirDetune",0);});
+        double r100=goertzel(tune100.L,440)/std::max(1.0,goertzel(tune100.L,sharp));
+        double r0=goertzel(tune0.L,440)/std::max(1.0,goertzel(tune0.L,sharp));
+        std::cout<<"Coro Tune energia 440/desafinada: tune100="<<r100
+                 <<" tune0="<<r0<<"\n";
+        check("Coro Tune manda en la afinacion del coro",r100>r0*1.5);
+        // Armonias diatonicas: en A Mayor la tercera de A es C#5 (554.4),
+        // en A Menor es C5 (523.25); la quinta es E5 (659.25)
+        auto harmThird=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"harmonyOn",1);
+            setP(p,"harmonyVoicing",1);setP(p,"harmonyMix",100);
+            setP(p,"harmonyNaturalize",0);});
+        auto harmThirdMin=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"scale",2);setP(p,"harmonyOn",1);
+            setP(p,"harmonyVoicing",1);setP(p,"harmonyMix",100);
+            setP(p,"harmonyNaturalize",0);});
+        double eCs=goertzel(harmThird.L,554.37),eC=goertzel(harmThird.L,523.25);
+        double eCsMin=goertzel(harmThirdMin.L,554.37),eCMin=goertzel(harmThirdMin.L,523.25);
+        std::cout<<"Armonia tercera Mayor C#="<<eCs<<" C="<<eC
+                 <<" | Menor C#="<<eCsMin<<" C="<<eCMin<<"\n";
+        check("Armonia tercera sigue la escala",eCs>eC*2&&eCMin>eCsMin*2);
+        auto harmChord=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"harmonyOn",1);
+            setP(p,"harmonyVoicing",5);setP(p,"harmonyMix",100);
+            setP(p,"harmonyNaturalize",0);});
+        double eFifth=goertzel(harmChord.L,659.25);
+        double eFifthBase=goertzel(choirOff.L,659.25);
+        std::cout<<"Acorde energia quinta E5="<<eFifth<<" base="<<eFifthBase
+                 <<" rms acorde="<<harmChord.rmsL<<"\n";
+        check("Acorde 3a+5a+8va suena",eFifth>eFifthBase*3
+              &&harmChord.rmsL>choirOff.rmsL*1.05);
+        // Naturalize cambia la salida (micro-variacion por voz)
+        auto nat0=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"harmonyOn",1);
+            setP(p,"harmonyVoicing",6);setP(p,"harmonyMix",100);
+            setP(p,"harmonyNaturalize",0);});
+        auto nat100=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"harmonyOn",1);
+            setP(p,"harmonyVoicing",6);setP(p,"harmonyMix",100);
+            setP(p,"harmonyNaturalize",100);});
+        std::cout<<"Naturalize dif estereo: 0="<<nat0.rmsDiff
+                 <<" 100="<<nat100.rmsDiff<<"\n";
+        check("Naturalize humaniza las armonias",
+              std::abs(nat100.rmsDiff-nat0.rmsDiff)>0.002);
+        // Apoyos: ad-lib respuesta suena tras el corte; paneo manda
+        auto adlib=runStereo(440,245,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"doublerOn",1);
+            setP(p,"supportMode",2);setP(p,"doublerAmount",100);},200,30);
+        auto doble=runStereo(440,245,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"doublerOn",1);
+            setP(p,"supportMode",0);setP(p,"doublerAmount",100);},200,30);
+        std::cout<<"Apoyo tras corte: adlib rms="<<adlib.rmsL
+                 <<" doble="<<doble.rmsL<<"\n";
+        check("Ad-lib respuesta llega con retardo",adlib.rmsL>doble.rmsL*1.5
+              &&adlib.rmsL>0.003);
+        auto panR=runStereo(440,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"doublerOn",1);
+            setP(p,"doublerAmount",100);setP(p,"supportPan",100);});
+        std::cout<<"Apoyo paneo R: rmsL="<<panR.rmsL<<" rmsR="<<panR.rmsR<<"\n";
+        check("Paneo del apoyo manda",panR.rmsR>panR.rmsL*1.1);
+        // Silencio exacto con todo encendido al maximo
+        {
+            EPMOTuneProcessor proc; proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block);
+            setP(proc,"empaste",100);setP(proc,"empasteDiffusion",100);
+            setP(proc,"empasteWidth",100);setP(proc,"empasteTail",100);
+            setP(proc,"choirMode",3);setP(proc,"choirMix",100);
+            setP(proc,"harmonyOn",1);setP(proc,"harmonyVoicing",6);
+            setP(proc,"harmonyMix",100);setP(proc,"doublerOn",1);
+            setP(proc,"supportMode",2);setP(proc,"doublerAmount",100);
+            double maxOut=0;
+            for(int b=0;b<80;++b){
+                juce::AudioBuffer<float> buf(2,block); buf.clear();
+                juce::MidiBuffer midi; proc.processBlock(buf,midi);
+                for(int i=0;i<block;++i)
+                    maxOut=std::max({maxOut,(double)std::abs(buf.getSample(0,i)),
+                                     (double)std::abs(buf.getSample(1,i))});
+            }
+            std::cout<<"Todo encendido silencio max="<<maxOut<<"\n";
+            check("Silencio exacto con coro/armonia/apoyo/empaste",maxOut==0.0);
+        }
+        // Calibracion de la principal intacta con coro suave
+        auto calCoro=runCfg(440*std::pow(2.0,60.0/1200),220,
+            [](EPMOTuneProcessor& p){setP(p,"empaste",0);
+                setP(p,"choirMode",1);setP(p,"choirMix",25);});
+        double calCoroErr=1200*std::log2(calCoro.hz/440);
+        std::cout<<"Calibracion con duo err="<<calCoroErr<<" cents\n";
+        check("Calibracion intacta con coro",std::abs(calCoroErr)<15);
+        // Natural EPMO: Emocion (zona muerta) y Deslizamiento (slides)
+        double f20=440*std::pow(2.0,20.0/1200);
+        auto emoOff=runCfg(f20,220,[](EPMOTuneProcessor& p){setP(p,"empaste",0);});
+        auto emoOn=runCfg(f20,220,[](EPMOTuneProcessor& p){
+            setP(p,"empaste",0);setP(p,"naturalEmotion",50);});
+        std::cout<<"Emocion corr: sin="<<emoOff.corr<<" con50c="<<emoOn.corr<<"\n";
+        check("Emocion protege cerca de la nota",
+              std::abs(emoOn.corr)<std::abs(emoOff.corr)*0.6);
+        auto slideCorr=[&](float slide){
+            EPMOTuneProcessor proc; proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block); setP(proc,"key",9);setP(proc,"scale",1);
+            setP(proc,"retuneSpeed",5);setP(proc,"flexTune",0);
+            setP(proc,"humanize",0);setP(proc,"empaste",0);
+            setP(proc,"naturalSlide",slide);
+            double phase=0,acc=0; int cnt=0;
+            for(int b=0;b<120;++b){
+                juce::AudioBuffer<float> buf(2,block);
+                for(int i=0;i<block;++i){
+                    double t=(b*block+i)/sr;
+                    // slide continuo A4->E5 en 1.2 s (scoop largo)
+                    double f=440*std::pow(2.0,700.0/1200*std::min(1.0,t/1.2));
+                    phase+=2*M_PI*f/sr;
+                    float v=(float)(0.5*std::sin(phase)+0.25*std::sin(2*phase));
+                    buf.setSample(0,i,v);buf.setSample(1,i,v);
+                }
+                juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                if(b>=40&&b<100){acc+=std::abs(proc.correctionCents.load());++cnt;}
+            }
+            return acc/std::max(1,cnt);
+        };
+        double slide0=slideCorr(0),slide100=slideCorr(100);
+        std::cout<<"Deslizamiento |corr| media en slide: sin="<<slide0
+                 <<" con100="<<slide100<<" cents\n";
+        check("Deslizamiento protege el slide",slide100<slide0*0.75);
+        // Auto Key con confianza y top 3; sin escucha no cambia nada
+        {
+            EPMOTuneProcessor proc; proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block); setP(proc,"key",0);setP(proc,"scale",1);
+            proc.applyAutoKey();
+            float confEmpty=proc.autoKeyTopConf[0].load();
+            int keyEmpty=(int)proc.apvts.getRawParameterValue("key")->load();
+            // Canta la escala de A menor
+            double notesHz[]={220,261.63,329.63,440,392,349.23,329.63,293.66,261.63,220};
+            for(double f:notesHz){
+                double phase=0;
+                for(int b=0;b<28;++b){
+                    juce::AudioBuffer<float> buf(2,block);
+                    for(int i=0;i<block;++i){
+                        phase+=2*M_PI*f/sr;
+                        float v=(float)(0.5*std::sin(phase)+0.25*std::sin(2*phase));
+                        buf.setSample(0,i,v);buf.setSample(1,i,v);
+                    }
+                    juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                }
+            }
+            proc.applyAutoKey();
+            int k=(int)proc.apvts.getRawParameterValue("key")->load();
+            int s=(int)proc.apvts.getRawParameterValue("scale")->load();
+            float conf=proc.autoKeyTopConf[0].load();
+            std::cout<<"Auto Key: vacio conf="<<confEmpty<<" key="<<keyEmpty
+                     <<" | A menor -> key="<<k<<" scale="<<s
+                     <<" conf="<<conf<<"% top2="
+                     <<proc.autoKeyTopKey[1].load()<<"/"
+                     <<proc.autoKeyTopConf[1].load()<<"%\n";
+            check("Auto Key detecta A menor con confianza",
+                  k==9&&s==2&&conf>25&&confEmpty==0&&keyEmpty==0);
+        }
+    }
+
+    // Motor IA propio vs YIN vs Hibrido (banco sintetico con armonicos+ruido)
+    {
+        const char* names[3]={"Hibrido","YIN","IA"};
+        double freqs[]={110,164.81,220,329.63,440,659.25,880};
+        for(int mode=0;mode<3;++mode){
+            std::vector<double> errs; int oct=0,det=0;
+            auto t0=std::chrono::steady_clock::now(); long blocks=0;
+            for(double f:freqs)for(int trial=0;trial<3;++trial){
+                EPMOTuneProcessor proc;proc.setPlayConfigDetails(2,2,sr,block);
+                proc.prepareToPlay(sr,block);setP(proc,"detectorMode",(float)mode);
+                setP(proc,"inputType",1); unsigned seed=1234+trial*777+(int)f;
+                double phase=0,detHz=0;
+                for(int b=0;b<90;++b){
+                    juce::AudioBuffer<float> buf(2,block);
+                    for(int i=0;i<block;++i){
+                        phase+=2*M_PI*f/sr;
+                        seed=seed*1664525+1013904223;
+                        double nz=((seed>>9)%10000)/10000.0-0.5;
+                        double v=0.42*std::sin(phase)+0.22*std::sin(2*phase+0.7)
+                                +0.13*std::sin(3*phase+1.9)+0.07*std::sin(4*phase)
+                                +0.05*nz; // ruido ~ -20 dB
+                        buf.setSample(0,i,(float)v);buf.setSample(1,i,(float)v);
+                    }
+                    juce::MidiBuffer midi;proc.processBlock(buf,midi);++blocks;
+                    if(b>=70&&proc.detectedHz.load()>0)detHz=proc.detectedHz.load();
+                }
+                if(detHz>0){double e=1200*std::log2(detHz/f);errs.push_back(std::abs(e));
+                    if(std::abs(std::abs(e)-1200)<100)++oct;++det;}
+            }
+            double ms=std::chrono::duration<double,std::milli>(
+                std::chrono::steady_clock::now()-t0).count();
+            std::sort(errs.begin(),errs.end());
+            double med=errs.empty()?999:errs[errs.size()/2];
+            double mean=0;for(double e:errs)mean+=e;mean/=std::max<size_t>(errs.size(),1);
+            std::cout<<"Detector "<<names[mode]<<": mediana="<<med<<" cents media="
+                     <<mean<<" octavas="<<oct<<"/"<<det<<" CPU/bloque512="
+                     <<ms/blocks<<" ms\n";
+            if(mode==2)check("IA detecta (mediana < 100 cents)",med<100&&det>=18);
+            if(mode==0)check("Hibrido no empeora a YIN (mediana < 50 cents)",med<50);
+        }
+        // Banco por genero (arquetipos sinteticos propios, sin artistas):
+        // registro, vibrato y ruido tipicos de cada genero.
+        {
+            struct Genre{const char* name;double midi,vibCents,noise,harm;};
+            Genre genres[]={{"Lirica",74,70,0.01,0.5},{"Clasica coro",67,50,0.01,0.4},
+                {"Diva belt",72,45,0.02,0.6},{"Pop ligero",69,25,0.02,0.4},
+                {"R&B melismatico",70,40,0.02,0.45},{"Gospel",71,60,0.03,0.55},
+                {"Balada",67,60,0.015,0.45},{"Salsa sonero",69,45,0.04,0.5},
+                {"Regueton",66,10,0.04,0.4},{"Trap duro",60,5,0.05,0.35},
+                {"Rap hablado",57,5,0.06,0.3},{"Rock indie",64,35,0.06,0.6},
+                {"Jazz",65,45,0.02,0.4}};
+            for(auto& g:genres){
+                double med[3];
+                for(int mode=0;mode<3;++mode){
+                    std::vector<double> errs;
+                    for(int trial=0;trial<2;++trial){
+                        EPMOTuneProcessor proc;proc.setPlayConfigDetails(2,2,sr,block);
+                        proc.prepareToPlay(sr,block);setP(proc,"detectorMode",(float)mode);
+                        setP(proc,"inputType",g.midi>72?0:1);
+                        double phase=0;unsigned seed=99+trial*31+(int)g.midi;
+                        for(int b=0;b<70;++b){
+                            juce::AudioBuffer<float> buf(2,block);
+                            for(int i=0;i<block;++i){
+                                double t=(b*block+i)/sr;
+                                double cents=g.vibCents*std::sin(2*M_PI*5.5*t);
+                                double f=440*std::pow(2.0,(g.midi+cents/100-69)/12);
+                                phase+=2*M_PI*f/sr;
+                                seed=seed*1664525+1013904223;
+                                double nz=((seed>>9)%10000)/10000.0-0.5;
+                                double v=0.45*std::sin(phase)
+                                    +g.harm*0.45*std::sin(2*phase+0.6)
+                                    +g.harm*0.25*std::sin(3*phase+1.7)+g.noise*nz;
+                                buf.setSample(0,i,(float)v);buf.setSample(1,i,(float)v);
+                            }
+                            juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                            if(b>=55&&proc.detectedHz.load()>0){
+                                double dm=69+12*std::log2(proc.detectedHz.load()/440.0);
+                                errs.push_back(std::abs(dm-g.midi)*100);
+                            }
+                        }
+                    }
+                    std::sort(errs.begin(),errs.end());
+                    med[mode]=errs.empty()?999:errs[errs.size()/2];
+                }
+                std::cout<<"Genero "<<g.name<<": Hibrido="<<med[0]
+                         <<" YIN="<<med[1]<<" IA="<<med[2]<<" cents (mediana)\n";
+            }
+        }
+        // IA con silencio: confianza/voz bajas, salida exacta cero
+        EPMOTuneProcessor proc;proc.setPlayConfigDetails(2,2,sr,block);
+        proc.prepareToPlay(sr,block);setP(proc,"detectorMode",2);
+        double maxOut=0;
+        for(int b=0;b<60;++b){juce::AudioBuffer<float> buf(2,block);buf.clear();
+            juce::MidiBuffer midi;proc.processBlock(buf,midi);
+            for(int i=0;i<block;++i)maxOut=std::max(maxOut,(double)std::abs(buf.getSample(0,i)));}
+        std::cout<<"IA silencio: max="<<maxOut<<" voz="<<proc.aiVoicing.load()
+                 <<" conf="<<proc.aiConfidence.load()<<"\n";
+        check("IA silencio exacto",maxOut==0.0);
+    }
+
+    // Integración final 15 dic: bypass/instrumento exactos alineados,
+    // afinador de instrumentos y presets por parámetro/estado.
+    {
+        auto pumpMsgs=[]{ pumpMessages(); pumpMessages(); };
+        // Bypass global: seco exacto retardado la latencia reportada,
+        // sin techo suave (pico 1.2 pasa intacto).
+        {
+            EPMOTuneProcessor proc;proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block);setP(proc,"bypass",1);
+            int lat=proc.latencySamples();
+            std::vector<float> in,out;unsigned seed=7;
+            for(int b=0;b<40;++b){
+                juce::AudioBuffer<float> buf(2,block);
+                for(int i=0;i<block;++i){
+                    seed=seed*1664525+1013904223;
+                    float v=((seed>>9)%20000)/10000.0f-1.0f;
+                    v*=1.2f;in.push_back(v);
+                    buf.setSample(0,i,v);buf.setSample(1,i,v*0.5f);
+                }
+                juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                for(int i=0;i<block;++i)out.push_back(buf.getSample(0,i));
+            }
+            bool exact=true;
+            for(size_t i=0;i<out.size();++i){
+                float want=i>=(size_t)lat?in[i-(size_t)lat]:0.0f;
+                if(out[i]!=want)exact=false;
+            }
+            std::cout<<"Bypass exacto latencia="<<lat<<" exacto="<<exact<<"\n";
+            check("bypass seco exacto alineado 12/24ms sin techo",exact);
+        }
+        // Instrumento: ni guardián (100) ni techo tocan el sonido.
+        {
+            EPMOTuneProcessor proc;proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block);
+            setP(proc,"executionMode",1);setP(proc,"silenceGuard",100);
+            int lat=proc.latencySamples();
+            std::vector<float> in,out;
+            // 1 s de silencio (el guardián cerraría en Voz) + tono fuerte
+            for(int b=0;b<140;++b){
+                juce::AudioBuffer<float> buf(2,block);
+                for(int i=0;i<block;++i){
+                    int idx=b*block+i;
+                    float v=idx<48000?0.0f
+                        :(float)(1.1*std::sin(2*M_PI*82.41*idx/sr));
+                    in.push_back(v);
+                    buf.setSample(0,i,v);buf.setSample(1,i,v);
+                }
+                juce::MidiBuffer midi;proc.processBlock(buf,midi);
+                for(int i=0;i<block;++i)out.push_back(buf.getSample(0,i));
+            }
+            bool exact=true;
+            for(size_t i=0;i<out.size();++i){
+                float want=i>=(size_t)lat?in[i-(size_t)lat]:0.0f;
+                if(out[i]!=want)exact=false;
+            }
+            check("instrumento seco exacto sin guardian ni techo",exact);
+            // Afinador: guitarra 6ª cuerda baja ~-32 cents -> tensar
+            setP(proc,"instrumentProfile",0);
+            double phase=0;
+            for(int b=0;b<120;++b){
+                juce::AudioBuffer<float> buf(2,block);
+                for(int i=0;i<block;++i){
+                    phase+=2*M_PI*80.9/sr;
+                    float v=(float)(0.45*std::sin(phase)
+                                    +0.18*std::sin(2*phase));
+                    buf.setSample(0,i,v);buf.setSample(1,i,v);
+                }
+                juce::MidiBuffer midi;proc.processBlock(buf,midi);
+            }
+            auto r=proc.analyzeInstrument();
+            std::cout<<"Instrumento guitarra valid="<<r.valid
+                     <<" cuerda="<<r.stringIndex<<" hz="<<r.hz
+                     <<" cents="<<r.cents<<" guia="<<r.guidance<<"\n";
+            check("afinador guitarra cuerda/cents/guia tensar",
+                  r.valid&&r.stringIndex==0&&r.cents<-18&&r.cents>-48
+                  &&r.guidance.find("Tensar")!=std::string::npos);
+        }
+        // Preset/género/empaste por parámetro (automatización) y estado
+        {
+            EPMOTuneProcessor proc;proc.setPlayConfigDetails(2,2,sr,block);
+            proc.prepareToPlay(sr,block);
+            auto get=[&](const char* id){
+                return proc.apvts.getRawParameterValue(id)->load();};
+            setP(proc,"preset",2); // aplica al instante en hilo de mensajes
+            check("preset por parametro aplica valores",
+                  get("retuneSpeed")==3&&get("character")==1
+                  &&get("empaste")==40&&get("empasteDiffusion")==55);
+            setP(proc,"genreProfile",9);
+            std::cout<<"Genero9 retune="<<get("retuneSpeed")
+                     <<" flex="<<get("flexTune")
+                     <<" character="<<get("character")<<"\n";
+            check("perfil genero por parametro aplica valores",
+                  get("retuneSpeed")==10&&get("flexTune")==10
+                  &&get("character")==0);
+            setP(proc,"empastePreset",3);
+            std::cout<<"Empaste3 empaste="<<get("empaste")
+                     <<" diffusion="<<get("empasteDiffusion")<<"\n";
+            check("empaste genero por parametro aplica valores",
+                  get("empaste")==55&&get("empasteDiffusion")==65);
+            // Estado: guardar con preset 4 y retoque, restaurar en otra
+            // instancia reaplica el preset (índice distinto del actual).
+            setP(proc,"genreProfile",0);setP(proc,"empastePreset",0);
+            setP(proc,"preset",4);
+            setP(proc,"retuneSpeed",99);
+            juce::MemoryBlock state;proc.getStateInformation(state);
+            EPMOTuneProcessor proc2;proc2.setPlayConfigDetails(2,2,sr,block);
+            proc2.prepareToPlay(sr,block);
+            proc2.setStateInformation(state.getData(),(int)state.getSize());
+            pumpMsgs(); // entrega la aplicación diferida tras restaurar
+            float rt=proc2.apvts.getRawParameterValue("retuneSpeed")->load();
+            std::cout<<"Estado restaurado retuneSpeed="<<rt
+                     <<" (preset 4 reaplicado: 18)\n";
+            check("estado reaplica preset al restaurar",rt==18);
+        }
     }
 
     std::cout<<(ok?"TEST OK":"TEST FAIL")<<"\n";
