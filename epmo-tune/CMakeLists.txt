@@ -71,6 +71,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         Source/PluginProcessor.cpp Source/PluginEditor.cpp Tests/UiSnapshot.cpp)
     target_compile_definitions(EPMOTuneProUiSnapshot PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_MODAL_LOOPS_PERMITTED=1
         JucePlugin_Name="EPMO TUNE PRO" JucePlugin_Desc="EPMO TUNE PRO"
         JucePlugin_Manufacturer="EPMO ENTERTAINMENT USA"
         JucePlugin_ManufacturerCode=0x45706d6f JucePlugin_PluginCode=0x4570546e

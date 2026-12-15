@@ -15,6 +15,20 @@ Empaste. Latencia real: Recording 12 ms / Mix HQ 24 ms.
 Windows 32 bits: carpeta `32bits\EPMO TUNE PRO.vst3` a
 `C:\Program Files (x86)\Common Files\VST3\` (DAW de 32 bits).
 
+## Modern vs Classic
+- **Modern**: transparente y musical. Flex, Humanize y Natural Vibrato
+  activos; formante neutro. Para corrección natural y pop/R&B/salsa.
+- **Classic**: el autotune clásico marcado, con escalón. Retune corto
+  aunque lo subas, vibrato aplanado, formante que sigue a la corrección.
+  Flex/Humanize/Vibrato/Formant/Transpose se ven atenuados porque en
+  Classic no aplican (como en el original). Para reguetón/trap efecto.
+- El cambio en vivo no chasquea ni salta de nivel.
+
+Valores al insertar: Modern, Retune 20, Flex 25, Humanize 30,
+Tracking 50, Empaste 25, Formant 100, Detune 440.0 Hz, Mix 100%.
+Flujo: primero en la cadena vocal → Input Type → Key/Scale →
+Modern/Classic → Retune → Flex → Humanize. Voz seca y monofónica.
+
 ## Primera prueba (importante: la tonalidad)
 1. **Key**: pulsa la caja Key y escoge la tonalidad de la canción
    (C, C#, D…). **Scale**: Major o Minor según la canción.

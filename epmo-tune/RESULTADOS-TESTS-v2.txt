@@ -5,7 +5,7 @@ Bypass: 466 Hz | EPMO TUNE: 440 Hz (meta 440)
   OK   sin NaN, pico <= 1.0
 Silencio: max salida=0
   OK   silencio exacto sin ruido
-Onset: salto max muestra-a-muestra=0.0357307 latencia medida=598 muestras (12.4583 ms) reportada=576
+Onset: salto max muestra-a-muestra=0.0357305 latencia medida=598 muestras (12.4583 ms) reportada=576
   OK   sin chasquido al entrar (salto < 0.15)
   OK   latencia medida < 2048 muestras y reportada > 0
 Con A removida: 494 Hz (esperado ~493.9 B4)
@@ -16,7 +16,7 @@ Amount50 corr=-50.0468 hz=453
   OK   Amount 50 = mitad de correccion
 Flex100 corr=-43.9654 sinFlex corr=-46.8857
   OK   Flex Tune reduce correccion cerca de la nota
-Classic+Flex corr=-46.8869
+Classic+Flex corr=-46.895
   OK   Classic ignora Flex
 Transpose+12 hz medido(300-600)=880 corr=1199.9
   OK   Transpose +12 = +1200 cents
@@ -86,4 +86,17 @@ Cambio Mayor->Menor en vivo: F#4 -> 349 Hz
   OK   Cambio de escala en vivo aplica
 Empaste100 silencio max=0
   OK   Empaste silencio exacto
+Modern vs Classic vibrato pp: Modern=98.2803 Classic=7.86926 cents | nivel dB Modern=-7.87933 Classic=-7.69306
+  OK   Modern preserva vibrato, Classic lo aplana
+  OK   Modern/Classic mismo nivel (sin salto dB)
+Transicion retune80 a 0.17s: Modern=445.5 Hz Classic=440 Hz (meta 440)
+  OK   Classic llega antes (escalon clasico)
+Formante clasico centroide: Modern=754.521 Classic=746.876 | hz Modern=440 Classic=440
+  OK   Classic formante sigue a la correccion
+Cambio Modern<->Classic en vivo salto max=0.113223
+  OK   Cambio de modo en vivo sin chasquido
+Classic silencio max=0
+  OK   Classic silencio exacto
+Classic calibracion A4+60c err=0 cents
+  OK   Classic calibracion < 15 cents
 TEST OK
