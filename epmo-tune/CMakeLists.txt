@@ -88,6 +88,13 @@ target_link_libraries(EPMOTuneProTest PRIVATE EPMOTuneProData
 if(MSVC)
     target_compile_options(EPMOTuneProTest PRIVATE /utf-8)
     target_compile_definitions(EPMOTuneProTest PRIVATE _USE_MATH_DEFINES NOMINMAX)
+    # La suite crea ~28 procesadores en ámbitos de main() y MSVC no
+    # reutiliza slots de pila como GCC: con la pila por defecto de
+    # Windows (1 MB) el frame de main() desbordaba (SegFault x64/x86,
+    # corrida 49483104890). El anillo de análisis ya salió del objeto
+    # (PluginProcessor.h); esto es cinturón extra solo para el test,
+    # no para el plugin (el host lo crea en el montón).
+    target_link_options(EPMOTuneProTest PRIVATE /STACK:8388608)
 endif()
 add_test(NAME EPMOTuneProTest COMMAND EPMOTuneProTest)
 
