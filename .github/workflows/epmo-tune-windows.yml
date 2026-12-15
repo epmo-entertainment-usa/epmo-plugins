@@ -1,15 +1,27 @@
 name: Build EPMO TUNE PRO (Windows VST3 + Standalone)
 
-# Para el repo epmo-entertainment-usa/epmo-plugins:
-# copiar este proyecto a epmo-tune/ dentro del repo y este workflow a
-# .github/workflows/epmo-tune-windows.yml en la raíz del repo
-# (ajustar working-directory si el proyecto queda en la raíz).
+# Repo destino: epmo-entertainment-usa/epmo-plugins
+#   - proyecto en  epmo-tune/  dentro del repo
+#   - este archivo en  .github/workflows/epmo-tune-windows.yml
+# Una sola compilación por arquitectura (x64 y Win32) que:
+#   compila VST3 + Standalone + tests, ejecuta los tests offline,
+#   verifica el binario .vst3 (>100 KB y arquitectura PE correcta),
+#   construye el instalador x64 y lo mete DENTRO del ZIP final
+#   (paquete limpio: sin ZIP dentro de ZIP), genera SHA256 y sube
+#   un artefacto separado por arquitectura (64 y 32 bits).
 on:
   workflow_dispatch:
   push:
     paths:
       - "epmo-tune/**"
       - ".github/workflows/epmo-tune-windows.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: epmo-tune-windows-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-windows:
@@ -19,9 +31,15 @@ jobs:
       matrix:
         include:
           - arch: x64
+            bits: "64"
+            machine: "8664"        # IMAGE_FILE_MACHINE_AMD64
+            vst3dir: x86_64-win
             artifact: EPMO-TUNE-PRO-v2-Windows-64bits
             zip: EPMO-TUNE-PRO-v2-Windows-64bits.zip
           - arch: Win32
+            bits: "32"
+            machine: "014c"        # IMAGE_FILE_MACHINE_I386
+            vst3dir: x86-win
             artifact: EPMO-TUNE-PRO-v2-Windows-32bits
             zip: EPMO-TUNE-PRO-v2-Windows-32bits.zip
     defaults:
@@ -29,43 +47,162 @@ jobs:
         working-directory: epmo-tune
     steps:
       - uses: actions/checkout@v4
-      - name: Configure (JUCE se descarga vía FetchContent)
-        run: cmake -B build -A ${{ matrix.arch }} -DCMAKE_BUILD_TYPE=Release
+
+      - name: Configure (${{ matrix.arch }}, JUCE vía FetchContent)
+        run: cmake -B build -A ${{ matrix.arch }} -DCMAKE_BUILD_TYPE=Release -DEPMO_BUILD_TESTS=ON
+
       - name: Build VST3 + Standalone + tests
         run: cmake --build build --config Release --parallel
-      - name: Run offline DSP tests
+
+      - name: Run offline tests (ctest)
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Recurse build -Filter EPMOTuneProTest.exe | Select-Object -First 1
-          & $exe.FullName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Package artifacts (ZIP limpio, sin ZIP dentro de ZIP)
+          $ErrorActionPreference = 'Continue'
+          $log = "test-log-${{ matrix.bits }}bits.txt"
+          $listed = & ctest --test-dir build -C Release -N 2>&1 | Out-String
+          Write-Host $listed
+          $count = ([regex]::Matches($listed, 'Test\s+#\d+:')).Count
+          if ($count -lt 4) { Write-Error "Solo $count tests registrados; se esperaban >= 4"; exit 1 }
+          & ctest --test-dir build -C Release --output-on-failure --timeout 900 *> $log
+          $code = $LASTEXITCODE
+          Get-Content $log
+          if ($code -ne 0) { Write-Error "Tests offline fallaron (exit $code)"; exit $code }
+
+      - name: Package dist limpio + instalador x64 + verificación + SHA256
         shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          MACHINE_HEX: ${{ matrix.machine }}
+          VST3DIR: ${{ matrix.vst3dir }}
+          ZIPNAME: ${{ matrix.zip }}
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Get-ChildItem -Recurse build -Directory -Filter "*.vst3" |
-            ForEach-Object { Copy-Item -Recurse $_.FullName dist/ }
-          Get-ChildItem -Recurse build -Filter "EPMO TUNE PRO.exe" |
-            ForEach-Object { Copy-Item $_.FullName dist/ }
-          Copy-Item GUIA-INSTALACION-v2.md dist/
-          Copy-Item FISICA-EPMO-TUNE.md dist/
-          # Verificación: binario VST3 real dentro de la carpeta .vst3
-          $bin = Get-ChildItem -Recurse dist -Filter "*.vst3" -File |
-                 Where-Object { $_.Length -gt 100000 } | Select-Object -First 1
-          if (-not $bin) { Write-Error "VST3 binario no encontrado o vacio"; exit 1 }
-          Write-Host "VST3 OK: $($bin.FullName) $($bin.Length) bytes"
-          Get-ChildItem -Recurse dist | ForEach-Object { Write-Host $_.FullName }
-          Compress-Archive -Path dist/* -DestinationPath ${{ matrix.zip }} -Force
-      - name: Build installer (Inno Setup, preinstalled on windows-latest)
-        if: matrix.arch == 'x64'
-        shell: pwsh
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (Test-Path $iscc) { & $iscc installer\EPMO-TUNE-PRO.iss }
-          else { Write-Host "Inno Setup no encontrado; se entrega solo el ZIP" }
-      - uses: actions/upload-artifact@v4
+          $ErrorActionPreference = 'Stop'
+          $expectedMachine = [Convert]::ToInt32($env:MACHINE_HEX, 16)
+
+          function Get-PeMachine([string]$Path) {
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path $Path).Path)
+            if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+              throw "No es un PE (sin MZ): $Path"
+            }
+            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+            if ($bytes[$pe] -ne 0x50 -or $bytes[$pe+1] -ne 0x45) {
+              throw "No es un PE (sin firma PE): $Path"
+            }
+            return [BitConverter]::ToUInt16($bytes, $pe + 4)
+          }
+          function Assert-Binary([string]$Path, [string]$What) {
+            $item = Get-Item $Path
+            if ($item.Length -le 100KB) {
+              throw "$What demasiado pequeno ($($item.Length) bytes): $Path"
+            }
+            $machine = Get-PeMachine $Path
+            if ($machine -ne $expectedMachine) {
+              throw ("{0} arquitectura PE incorrecta: 0x{1:X4}, esperado 0x{2:X4} ({3})" -f `
+                     $What, $machine, $expectedMachine, $Path)
+            }
+            Write-Host ("OK {0}: {1} bytes, PE 0x{2:X4}" -f $What, $item.Length, $machine)
+          }
+
+          # --- dist limpio por arquitectura (nada de la corrida anterior) ---
+          foreach ($p in @('dist', $env:ZIPNAME, "$($env:ZIPNAME).sha256")) {
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p }
+          }
+          New-Item -ItemType Directory dist | Out-Null
+
+          # --- localizar exactamente un bundle .vst3 y un Standalone ---
+          $bundles = @(Get-ChildItem 'build\EPMOTunePro_artefacts\Release\VST3' `
+                         -Directory -Filter '*.vst3')
+          if ($bundles.Count -ne 1) { throw "Bundles .vst3 encontrados: $($bundles.Count)" }
+          Copy-Item -Recurse $bundles[0].FullName 'dist\'
+
+          $standalone = @(Get-ChildItem 'build\EPMOTunePro_artefacts\Release\Standalone' `
+                            -File -Filter 'EPMO TUNE PRO.exe')
+          if ($standalone.Count -ne 1) { throw "Standalone encontrados: $($standalone.Count)" }
+          Copy-Item $standalone[0].FullName 'dist\'
+
+          Copy-Item 'GUIA-INSTALACION-v2.md' 'dist\'
+
+          # --- verificación por dentro: binario real del bundle + Standalone ---
+          $vst3Bin = "dist\EPMO TUNE PRO.vst3\Contents\$($env:VST3DIR)\EPMO TUNE PRO.vst3"
+          if (-not (Test-Path $vst3Bin)) { throw "Falta el binario VST3: $vst3Bin" }
+          Assert-Binary $vst3Bin 'VST3'
+          Assert-Binary 'dist\EPMO TUNE PRO.exe' 'Standalone'
+
+          # --- instalador solo x64, ANTES de comprimir: va dentro del ZIP ---
+          if ($env:ARCH -eq 'x64') {
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            )
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+            if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) no encontrado en el runner' }
+            & $iscc 'installer\EPMO-TUNE-PRO.iss'
+            if ($LASTEXITCODE -ne 0) { throw "ISCC fallo con exit $LASTEXITCODE" }
+            $setup = @(Get-ChildItem 'dist' -File -Filter 'EPMO-TUNE-PRO-Setup-*.exe')
+            if ($setup.Count -ne 1) { throw "Instaladores en dist: $($setup.Count)" }
+            if ($setup[0].Length -le 100KB) { throw 'Instalador demasiado pequeno' }
+            $null = Get-PeMachine $setup[0].FullName  # stub Inno: PE valido, no se exige x64
+            Write-Host "OK Instalador: $($setup[0].Name) $($setup[0].Length) bytes"
+          }
+
+          # --- paquete limpio: ningún ZIP dentro de dist ---
+          $innerZip = @(Get-ChildItem -Recurse 'dist' -File -Filter '*.zip')
+          if ($innerZip.Count -gt 0) { throw "ZIP dentro del paquete: $($innerZip[0].FullName)" }
+
+          # --- SHA256 de cada archivo del paquete (dentro del ZIP) ---
+          $distPath = (Resolve-Path 'dist').Path
+          $lines = Get-ChildItem -Recurse 'dist' -File |
+            Sort-Object FullName |
+            ForEach-Object {
+              $rel = $_.FullName.Substring($distPath.Length + 1) -replace '\\', '/'
+              "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $rel"
+            }
+          Set-Content -Path 'dist\SHA256SUMS.txt' -Value $lines -Encoding ascii
+          $lines | ForEach-Object { Write-Host $_ }
+
+          # --- ZIP final y verificación de su contenido ---
+          # ZipFile (no Compress-Archive) para rutas internas con '/' segun
+          # la especificacion ZIP, sin carpeta envolvente.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = Join-Path (Get-Location).Path $env:ZIPNAME
+          [IO.Compression.ZipFile]::CreateFromDirectory(
+            $distPath, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
+          $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = @($archive.Entries |
+              ForEach-Object { $_.FullName -replace '\\', '/' })
+          } finally { $archive.Dispose() }
+          $entries | ForEach-Object { Write-Host "ZIP: $_" }
+          if ($entries | Where-Object { $_ -like '*.zip' }) { throw 'ZIP dentro de ZIP' }
+          $required = @(
+            "EPMO TUNE PRO.vst3/Contents/$($env:VST3DIR)/EPMO TUNE PRO.vst3",
+            'EPMO TUNE PRO.exe',
+            'GUIA-INSTALACION-v2.md',
+            'SHA256SUMS.txt'
+          )
+          if ($env:ARCH -eq 'x64') { $required += 'EPMO-TUNE-PRO-Setup-2.0.0.exe' }
+          foreach ($r in $required) {
+            if ($entries -notcontains $r) { throw "Falta en el ZIP final: $r" }
+          }
+
+          # --- SHA256 del ZIP final (junto al ZIP, en el artefacto) ---
+          $zipHash = (Get-FileHash $env:ZIPNAME -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$($env:ZIPNAME).sha256" `
+            -Value "$zipHash  $($env:ZIPNAME)" -Encoding ascii
+          Write-Host "ZIP OK: $($env:ZIPNAME) $((Get-Item $env:ZIPNAME).Length) bytes sha256=$zipHash"
+
+      - name: Upload artefacto ${{ matrix.bits }} bits
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
           path: |
             epmo-tune/${{ matrix.zip }}
-            epmo-tune/dist/EPMO-TUNE-PRO-Setup-*.exe
+            epmo-tune/${{ matrix.zip }}.sha256
+            epmo-tune/test-log-${{ matrix.bits }}bits.txt
