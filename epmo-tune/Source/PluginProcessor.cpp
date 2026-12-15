@@ -260,7 +260,9 @@ void EPMOTuneProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     dryRingR.assign(kDryRing, 0.0f);
     dryPos = 0;
     dryDelayed.setSize(2, std::max(8192, samplesPerBlock));
-    analysisRing.fill(0.0f);
+    if ((int)analysisRing.size() != kAnalysisRing)
+        analysisRing.assign((size_t)kAnalysisRing, 0.0f);
+    std::fill(analysisRing.begin(), analysisRing.end(), 0.0f);
     analysisPos.store(0);
     analysisFilled.store(0);
     bool hq = p("latencyMode") > 0.5f;
@@ -335,6 +337,8 @@ void EPMOTuneProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&) {
         dryRingL.assign(kDryRing, 0.0f);
         dryRingR.assign(kDryRing, 0.0f);
     }
+    if ((int)analysisRing.size() != kAnalysisRing)
+        analysisRing.assign((size_t)kAnalysisRing, 0.0f);
     if (dryDelayed.getNumSamples() < n) dryDelayed.setSize(2, n);
     {
         const int delay = jlimit(0, kDryRing - 1, getLatencySamples());

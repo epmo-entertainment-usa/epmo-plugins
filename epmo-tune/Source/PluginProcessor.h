@@ -116,9 +116,18 @@ private:
     std::vector<float> dryRingL, dryRingR;
     int dryPos = 0;
     juce::AudioBuffer<float> dryDelayed;
-    // Anillo de análisis mono para el afinador de instrumentos
+    // Anillo de análisis mono para el afinador de instrumentos.
+    // En el montón, NO como array del objeto: 16 384 floats inline
+    // hacían sizeof(EPMOTuneProcessor) = 71 960 B y la suite offline
+    // crea ~20 procesadores en ámbitos de main(); MSVC no reutiliza
+    // los slots de pila de objetos con destructor como GCC, el frame
+    // de main() superaba la pila por defecto de Windows (1 MB) y
+    // EPMOTuneProTest caía con SegFault en x64 y x86 (corrida
+    // 49483104890) mientras Linux (8 MB) pasaba. Con el anillo en el
+    // montón el procesador baja a ~6,5 KB.
     static constexpr int kAnalysisRing = 16384;
-    std::array<float, kAnalysisRing> analysisRing{};
+    std::vector<float> analysisRing =
+        std::vector<float>((size_t)kAnalysisRing, 0.0f);
     std::atomic<int> analysisPos{0};
     std::atomic<long long> analysisFilled{0};
 
