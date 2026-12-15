@@ -1,8 +1,16 @@
 name: Build EPMO TUNE PRO (Windows VST3 + Standalone)
+
+# Para el repo epmo-entertainment-usa/epmo-plugins:
+# copiar este proyecto a epmo-tune/ dentro del repo y este workflow a
+# .github/workflows/epmo-tune-windows.yml en la raíz del repo
+# (ajustar working-directory si el proyecto queda en la raíz).
 on:
   workflow_dispatch:
   push:
-    paths: ["EPMO-TUNE-PRO-Windows.zip", ".github/workflows/epmo-tune-windows.yml"]
+    paths:
+      - "epmo-tune/**"
+      - ".github/workflows/epmo-tune-windows.yml"
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -11,47 +19,53 @@ jobs:
       matrix:
         include:
           - arch: x64
-            artifact: EPMO-TUNE-PRO-Windows
-            zip: EPMO-TUNE-PRO-Windows.zip
+            artifact: EPMO-TUNE-PRO-v2-Windows-64bits
+            zip: EPMO-TUNE-PRO-v2-Windows-64bits.zip
           - arch: Win32
-            artifact: EPMO-TUNE-PRO-Windows-32bit
-            zip: EPMO-TUNE-PRO-Windows-32bit.zip
+            artifact: EPMO-TUNE-PRO-v2-Windows-32bits
+            zip: EPMO-TUNE-PRO-v2-Windows-32bits.zip
+    defaults:
+      run:
+        working-directory: epmo-tune
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip project
-        shell: pwsh
-        run: Expand-Archive -Path EPMO-TUNE-PRO-Windows.zip -DestinationPath . -Force
-      - name: Configure
-        working-directory: EPMO-TUNE-PRO/epmo-tune
+      - name: Configure (JUCE se descarga vía FetchContent)
         run: cmake -B build -A ${{ matrix.arch }} -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        working-directory: EPMO-TUNE-PRO/epmo-tune
+      - name: Build VST3 + Standalone + tests
         run: cmake --build build --config Release --parallel
-      - name: Tests
+      - name: Run offline DSP tests
         shell: pwsh
-        working-directory: EPMO-TUNE-PRO/epmo-tune
         run: |
           $exe = Get-ChildItem -Recurse build -Filter EPMOTuneProTest.exe | Select-Object -First 1
           & $exe.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Package
+      - name: Package artifacts (ZIP limpio, sin ZIP dentro de ZIP)
         shell: pwsh
-        working-directory: EPMO-TUNE-PRO/epmo-tune
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Get-ChildItem -Recurse build -Directory -Filter "*.vst3" | ForEach-Object { Copy-Item -Recurse $_.FullName dist/ }
-          Get-ChildItem -Recurse build -Filter "EPMO TUNE PRO.exe" | ForEach-Object { Copy-Item $_.FullName dist/ }
+          Get-ChildItem -Recurse build -Directory -Filter "*.vst3" |
+            ForEach-Object { Copy-Item -Recurse $_.FullName dist/ }
+          Get-ChildItem -Recurse build -Filter "EPMO TUNE PRO.exe" |
+            ForEach-Object { Copy-Item $_.FullName dist/ }
+          Copy-Item GUIA-INSTALACION-v2.md dist/
+          Copy-Item FISICA-EPMO-TUNE.md dist/
+          # Verificación: binario VST3 real dentro de la carpeta .vst3
+          $bin = Get-ChildItem -Recurse dist -Filter "*.vst3" -File |
+                 Where-Object { $_.Length -gt 100000 } | Select-Object -First 1
+          if (-not $bin) { Write-Error "VST3 binario no encontrado o vacio"; exit 1 }
+          Write-Host "VST3 OK: $($bin.FullName) $($bin.Length) bytes"
+          Get-ChildItem -Recurse dist | ForEach-Object { Write-Host $_.FullName }
           Compress-Archive -Path dist/* -DestinationPath ${{ matrix.zip }} -Force
-      - name: Installer
+      - name: Build installer (Inno Setup, preinstalled on windows-latest)
         if: matrix.arch == 'x64'
         shell: pwsh
-        working-directory: EPMO-TUNE-PRO/epmo-tune
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (Test-Path $iscc) { & $iscc installer\EPMO-TUNE-PRO.iss } else { Write-Host "Sin Inno Setup; solo ZIP" }
+          if (Test-Path $iscc) { & $iscc installer\EPMO-TUNE-PRO.iss }
+          else { Write-Host "Inno Setup no encontrado; se entrega solo el ZIP" }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: |
-            EPMO-TUNE-PRO/epmo-tune/${{ matrix.zip }}
-            EPMO-TUNE-PRO/epmo-tune/dist/EPMO-TUNE-PRO-Setup-*.exe
+            epmo-tune/${{ matrix.zip }}
+            epmo-tune/dist/EPMO-TUNE-PRO-Setup-*.exe
