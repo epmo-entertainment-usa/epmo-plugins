@@ -25,7 +25,7 @@ AudioProcessorValueTreeState::ParameterLayout EPMOTuneProcessor::createLayout() 
     add(cp("key", "Key", {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"}, 0));
     add(cp("scale", "Scale", {"Chromatic","Major","Minor","Harmonic Minor","Jazz Melodic Minor",
         "Dorian","Phrygian","Lydian","Mixolydian","Locrian","Pentatonic Major",
-        "Pentatonic Minor","Blues","Whole Tone","Diminished","Custom"}, 1));
+        "Pentatonic Minor","Blues","Whole Tone","Diminished","Custom","Arabic"}, 1));
     add(cp("mode", "Mode", {"Auto Mode","Graph Mode"}, 0));
     add(cp("character", "Character", {"Modern","Classic"}, 0));
     add(bp("harmonyOn", "Harmony Player"));
@@ -36,7 +36,7 @@ AudioProcessorValueTreeState::ParameterLayout EPMOTuneProcessor::createLayout() 
     // Centro — valores por defecto musicales (feeling al insertar):
     // Retune 20 ms = noticeable pero musical; Humanize 30 suaviza notas largas.
     add(fp("retuneSpeed", "Retune Speed", 0, 400, 20, "ms"));
-    add(fp("flexTune", "Flex Tune", 0, 100, 0));
+    add(fp("flexTune", "Flex Tune", 0, 100, 25)); // defecto investigacion: 25
     add(fp("naturalVibrato", "Natural Vibrato", -100, 100, 0));
     add(fp("humanize", "Humanize", 0, 100, 30));
     // Teclado

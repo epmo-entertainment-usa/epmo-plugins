@@ -103,8 +103,8 @@ void MetalLookAndFeel::drawLabel(Graphics& g,Label& l){
 // ---------- Medidor circular central ----------
 void MeterComponent::mouseDown(const MouseEvent&){
     hold=!hold;
-    if(hold){holdMidi=proc.detectedMidi.load();
-             holdDev=proc.deviationCents.load(); holdHz=proc.detectedHz.load();}
+    if(hold){holdMidi=proc.targetMidi.load();
+             holdDev=proc.correctionCents.load(); holdHz=proc.detectedHz.load();}
     repaint();
 }
 void MeterComponent::paint(Graphics& g){
@@ -116,8 +116,10 @@ void MeterComponent::paint(Graphics& g){
     g.setGradientFill(glass); g.fillEllipse(c.x-r,c.y-r,r*2,r*2);
     g.setColour(Colour(0xff3a3e42)); g.drawEllipse(c.x-r,c.y-r,r*2,r*2,1.2f);
 
-    float dev=jlimit(-100.0f,100.0f,hold?holdDev:proc.deviationCents.load());
-    bool active=(hold?holdMidi:proc.detectedMidi.load())>=0;
+    // Medidor fiel: nota DESTINO (salida) y cents de CORRECCION aplicados
+    // (-100..+100), como el original; la Hz detectada va debajo.
+    float dev=jlimit(-100.0f,100.0f,hold?holdDev:proc.correctionCents.load());
+    bool active=(hold?holdMidi:proc.targetMidi.load())>=0;
     auto ang=[](float cents){ // -100 abajo-izquierda, 0 arriba, +100 abajo-derecha
         return (cents/100.0f)*MathConstants<float>::pi*0.75f; };
     for(int cents=-100;cents<=100;cents+=2){
@@ -136,7 +138,7 @@ void MeterComponent::paint(Graphics& g){
                    Justification::centred);
     }
     static const char* names[12]={"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-    int midi=hold?holdMidi:proc.detectedMidi.load();
+    int midi=hold?holdMidi:proc.targetMidi.load();
     g.setColour(kRed);
     if(active){
         // Nota grande centrada en el medidor.
@@ -225,9 +227,9 @@ void KeyboardComponent::paint(Graphics& g){
         }
         g.fillRect(r);
         g.setColour(Colour(0xff8a8f94)); g.drawRect(r,0.7f);
-        if(pc==key&&!out){ // raíz de la tonalidad
+        if(pc==key&&!out){ // raíz de la tonalidad (sobre la etiqueta C)
             g.setColour(kRed);
-            g.fillEllipse(r.getCentreX()-3.5f,r.getBottom()-16,7,7);
+            g.fillEllipse(r.getCentreX()-3.5f,r.getBottom()-34,7,7);
         }
         if(m==targetMidi&&m!=activeMidi){
             g.setColour(Colour(0xffe08a1b));
@@ -362,7 +364,7 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
         advancedComps.push_back(c); c->setVisible(false);
     }
     latencyLabel.setFont(12.0f); graphLabel.setFont(12.0f);
-    graphLabel.setText("Graph: curva en vivo (edicion por nota: v2)",
+    graphLabel.setText("Graph: curva en vivo (edicion por nota: en camino)",
                        dontSendNotification);
     addAndMakeVisible(latencyLabel); addAndMakeVisible(graphLabel);
 
@@ -406,10 +408,9 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
         resized(); repaint();
     };
     preset.c.onChange=[this]{
-        int idx=preset.c.getSelectedItemIndex();
-        applyPreset(idx);
-        if(auto* par=dynamic_cast<AudioParameterChoice*>(proc.apvts.getParameter("preset")))
-            presetName.setText(par->choices[idx],dontSendNotification);
+        // El selector superior es la categoria (1-Lead Vocals, fijo como
+        // en la portada); el nombre del preset va en la pantalla central.
+        applyPreset(preset.c.getSelectedItemIndex());
     };
     // Key/Scale: repintado inmediato del teclado y de la info de escala
     auto scaleChanged=[this]{keyboard.repaint(); syncModeButtons(); repaint();};
@@ -449,7 +450,7 @@ EPMOTuneEditor::EPMOTuneEditor(EPMOTuneProcessor& p)
     flex.s.setTooltip("Flex Tune: tolerancia expresiva (solo Modern)");
     vibrato.s.setTooltip("Natural Vibrato: -100 aplana, +100 exagera");
     humanize.s.setTooltip("Humanize: correccion mas suave en notas largas (solo Modern)");
-    graphModeBtn.setTooltip("Graph Mode: curva en vivo; edicion por nota en v2");
+    graphModeBtn.setTooltip("Graph Mode: curva en vivo; edicion por nota en camino");
     harmony.b.setTooltip("Harmony Player: 1 voz en v1 (intervalo/mix en Advanced); 4 voces en v2");
     removeBtn.setTooltip("Keyboard Edit: activo = clic quita la nota (Remove); "
                          "inactivo = clic exime la nota (Bypass por nota)");
@@ -483,11 +484,31 @@ void EPMOTuneEditor::syncModeButtons(){
     bool classic=proc.apvts.getRawParameterValue("character")->load()>0.5f;
     modernBtn.setToggleState(!classic,dontSendNotification);
     classicBtn.setToggleState(classic,dontSendNotification);
+    // Classic: Flex/Humanize/Natural Vibrato NO aplican (cuantizacion
+    // dura clasica). Se atenúan y se desactivan con su razon visible,
+    // nunca fingir que ejecutan. En Modern vuelven activos al instante.
+    for(auto* k:{&flex,&humanize,&vibrato,&formant,&transpose,&throat}){
+        k->s.setEnabled(!classic);
+        k->s.setAlpha(classic?0.35f:1.0f);
+        k->name.setAlpha(classic?0.35f:1.0f);
+        k->value.setAlpha(classic?0.35f:1.0f);
+    }
+    flex.s.setTooltip(classic?"Flex Tune: no aplica en Classic (cuantizacion dura)"
+                              :"Flex Tune: tolerancia expresiva cerca de la nota");
+    humanize.s.setTooltip(classic?"Humanize: no aplica en Classic (cuantizacion dura)"
+                                  :"Humanize: correccion mas suave en notas largas");
+    vibrato.s.setTooltip(classic?"Natural Vibrato: no aplica en Classic (vibrato aplanado)"
+                                 :"Natural Vibrato: -100 aplana, +100 preserva/exagera");
+    modernBtn.setTooltip("Modern: transparente y musical; Flex, Humanize y "
+                         "vibrato natural activos, formante neutro");
+    classicBtn.setTooltip("Classic: autotune clasico marcado; retune corto con "
+                          "escalon, cuantizacion dura, formante que sigue a la "
+                          "correccion y empaste propio");
     bool removeMode=proc.apvts.getRawParameterValue("keyboardEdit")->load()>0.5f;
     removeBtn.setToggleState(removeMode,dontSendNotification);
     removeBtn.setButtonText(removeMode?"Remove":"Exempt");
     if(auto* par=dynamic_cast<AudioParameterChoice*>(proc.apvts.getParameter("preset")))
-        displayName.setText("*"+par->getCurrentChoiceName(),dontSendNotification);
+        displayName.setText(par->getCurrentChoiceName(),dontSendNotification);
     // Info de escala visible sobre el teclado: Key + Scale + notas activas
     static const char* names[12]={"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
     int key=(int)proc.apvts.getRawParameterValue("key")->load();
@@ -501,7 +522,9 @@ void EPMOTuneEditor::syncModeButtons(){
         if(EPMOTuneProcessor::scaleContains(i,scale)&&proc.noteState[(size_t)pc].load()!=2)
             notes+=String(names[pc])+" ";
     }
-    scaleInfo.setText("Key: "+String(names[key])+"   Scale: "+scaleName+"   Notas: "+notes.trim(),
+    scaleInfo.setText("Key: "+String(names[key])+"   Scale: "+scaleName+"   Notas: "+notes.trim()
+                      +(classic?"   |   Classic: Flex/Humanize/Vibrato/Formant/Transpose no aplican"
+                               :"   |   Modern: todos los controles activos"),
                       dontSendNotification);
 }
 void EPMOTuneEditor::setupKnob(Knob& k,const char* id,const char* label){
@@ -518,7 +541,7 @@ void EPMOTuneEditor::setupKnob(Knob& k,const char* id,const char* label){
     k.s.onValueChange=[this,&k,id]{
         float v=proc.apvts.getRawParameterValue(id)->load();
         String sid=id;
-        String t=sid=="detune"?String(v,1)+" Hz":
+        String t=sid=="detune"?String(v,1)+"Hz "+String((int)std::round(1200*std::log2(v/440.0)))+"c":
                  sid=="mix"||sid=="amount"?String(v,0)+"%":
                  sid=="naturalVibrato"?String(v/100.0f,1):String(v,0);
         k.value.setText(t,dontSendNotification);
@@ -556,10 +579,12 @@ void EPMOTuneEditor::placeKnob(Knob& k,float cx,float cy,float d,float sc){
 void EPMOTuneEditor::applyPreset(int idx){
     // retune ms, flex, humanize, vibrato, amount, character, empaste
     // Rangos musicales: 0-5 efecto duro, 10-20 moderno, 40-80 transparente.
+    // Valores por genero de la investigacion (tabla 5.1): urbano 5-20 ms,
+    // pop/R&B 10-25, natural 25-50, balada 50-100, efecto duro 0-5 Classic.
     static const float presets[9][7]={
-        {20,10,30,0,100,0,25},{15,15,25,0,95,0,35},{5,0,0,0,100,1,40},
-        {2,0,0,-50,100,1,45},{25,20,35,20,95,0,20},{18,15,40,30,90,0,35},
-        {30,20,45,20,90,0,25},{50,35,60,40,85,0,15},{0,0,0,-100,100,1,50}};
+        {20,25,30,0,100,0,25},{12,15,15,0,100,0,35},{3,0,0,0,100,1,40},
+        {0,0,0,0,100,1,45},{18,25,30,10,95,0,20},{15,30,40,20,95,0,35},
+        {20,20,30,10,95,0,25},{60,45,50,30,90,0,15},{0,0,0,0,100,1,50}};
     if(idx<0||idx>8)return;
     setParam("retuneSpeed",presets[idx][0]);setParam("flexTune",presets[idx][1]);
     setParam("humanize",presets[idx][2]);setParam("naturalVibrato",presets[idx][3]);
@@ -675,7 +700,7 @@ void EPMOTuneEditor::paint(Graphics& g){
         }
         g.setColour(kRed); g.strokePath(curve,PathStrokeType(1.6f));
         g.setColour(kMuted); g.setFont(11.0f*sc);
-        g.drawText("Graph en vivo - edicion por nota en v2",
+        g.drawText("Graph en vivo - edicion por nota en camino",
                    gr.withHeight(S(16)),Justification::centred);
     }
     // panel Advanced desplegado: franja propia 600..750 (ventana expandida),
@@ -733,13 +758,13 @@ void EPMOTuneEditor::resized(){
     advancedBtn.setBounds(B(590,604+yOff,100,26));
     if(advancedOpen){
         graphLabel.setBounds(B(850,610,380,18));
-        latencyLabel.setBounds(B(70,724,900,18));
-        placeKnob(amount,150,678,52,sc);
-        placeKnob(throat,270,678,52,sc);
-        placeKnob(empaste,390,678,52,sc);
-        placeKnob(harmInterval,510,678,52,sc);
-        placeKnob(harmMix,630,678,52,sc);
-        placeKnob(dblAmount,750,678,52,sc);
+        latencyLabel.setBounds(B(70,728,900,18));
+        placeKnob(amount,150,668,52,sc);
+        placeKnob(throat,270,668,52,sc);
+        placeKnob(empaste,390,668,52,sc);
+        placeKnob(harmInterval,510,668,52,sc);
+        placeKnob(harmMix,630,668,52,sc);
+        placeKnob(dblAmount,750,668,52,sc);
         doubler.b.setBounds(B(830,662,104,32));
         latencyMode.setBounds(B(950,662,170,32));
         abBtnA.setBounds(B(1140,662,40,32));

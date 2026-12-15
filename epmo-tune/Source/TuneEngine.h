@@ -36,6 +36,17 @@
 //    corrección se mantiene y decae despacio. Silencio exacto en cero.
 //  - Empaste: difusión corta por allpass + cruce estéreo sutil, controlable,
 //    medido, sin ruido añadido (allpass de cero = cero).
+//  - Modern vs Classic (corrección 14 dic noche: Classic solo hacía
+//    retune*0.7 y apagaba Flex/Humanize sin avisar; no se sentía):
+//    Modern = transparente/musical (Flex, Humanize, vibrato natural,
+//    formante neutro salvo ajuste, empaste suave del usuario).
+//    Classic = autotune clásico marcado: retune comprimido a 0-12 ms
+//    (escalón característico), cuantización dura sobre la desviación
+//    instantánea (sin Flex/Humanize/vibrato: la interfaz los atenúa y lo
+//    dice), histéresis de nota mínima, formante que sigue parcialmente
+//    a la corrección (el toque clásico) y suelo de empaste propio.
+//    El cambio Modern<->Classic se mezcla en ~25 ms (classicMix): sin
+//    chasquidos ni saltos de nivel al cambiar en vivo.
 // Sin JUCE: comprobable offline de forma independiente.
 // ============================================================================
 #include <algorithm>
@@ -95,8 +106,9 @@ inline bool scaleContains(int relPc, int scaleIdx) {
         {1,0,0,1,0,1,1,1,0,0,1,0}, // 12 Blues
         {1,0,1,0,1,0,1,0,1,0,1,0}, // 13 Whole Tone
         {1,0,1,1,0,1,1,0,1,1,0,1}, // 14 Diminished
-        {1,1,1,1,1,1,1,1,1,1,1,1}};// 15 Custom (manda el teclado)
-    int s = (int)clampd(scaleIdx, 0, 15);
+        {1,1,1,1,1,1,1,1,1,1,1,1}, // 15 Custom (manda el teclado)
+        {1,1,0,0,1,1,0,1,1,0,0,1}};// 16 Arabic (doble armonica 1 b2 3 4 5 b6 7)
+    int s = (int)clampd(scaleIdx, 0, 16);
     return scales[s][((relPc % 12) + 12) % 12] != 0;
 }
 
@@ -139,7 +151,7 @@ public:
         ring.assign(kRing, 0.0f); ringR.assign(kRing, 0.0f); ringLP.assign(kRing, 0.0f);
         ola.assign(kOla, 0.0f); olaR.assign(kOla, 0.0f); olaNorm.assign(kOla, 0.0f);
         hola.assign(kOla, 0.0f); holaR.assign(kOla, 0.0f); holaNorm.assign(kOla, 0.0f);
-        count = 0; hopCounter = 0;
+        count = 0; hopCounter = 0; classicMix = 0; classicInit = false;
         marks.clear(); nextSynth = -1; nextSynthH = -1;
         voiced = false; voicedMix = 0; currentCents = 0; targetCents = 0;
         periodSmooth = sr / 220.0; lastMidi = -1; slowMidi = -1; targetNote = -1;
@@ -170,19 +182,31 @@ public:
 
     void process(float* const* io, int nCh, int n, const Params& p) {
         inPeak = 0;
+        if (!classicInit) { classicMix = p.classic ? 1.0 : 0.0; classicInit = true; }
         // Throat (solo si se mueve; a 0 es transparente exacto)
-        bool throatOn = std::abs(p.throat) > 0.01f;
-        if (throatOn) for (auto& f : throatF) f.lowshelf(sr, 320, 0.7, p.throat / 100.0 * 5.0);
+        // Classic (como el original): Formant/Throat/Transpose/Flex no
+        // aplican; la interfaz los atenúa. Se mezclan con classicMix
+        // para que el cambio en vivo no chasquee.
+        bool throatOn = std::abs(p.throat) > 0.01f && classicMix < 0.99;
+        if (throatOn) for (auto& f : throatF)
+            f.lowshelf(sr, 320, 0.7, p.throat / 100.0 * 5.0 * (1.0 - classicMix));
         double mix = clampd(p.mix / 100.0, 0, 1);
         bool harmOn = p.harmonyOn || p.doublerOn;
         double harmGain = (p.doublerOn ? p.doublerAmount : p.harmonyMix) / 100.0 * 0.75;
-        double emp = clampd(p.empaste / 100.0, 0, 1);
+        // Classic trae su propio suelo de empaste (la cola del autotune
+        // clásico); el knob Empaste sigue mandando por encima.
+        double empUser = clampd(p.empaste / 100.0, 0, 1);
 
         for (int i = 0; i < n; ++i) {
             float inL = io[0][i];
             float inR = nCh > 1 ? io[1][i] : inL;
             float mono = 0.5f * (inL + inR);
             inPeak = std::max(inPeak, std::abs(mono));
+            // Modern<->Classic en vivo: mezcla suave ~25 ms, sin chasquido
+            double cTarget = p.classic ? 1.0 : 0.0;
+            double cCoeff = 1.0 - std::exp(-1.0 / (0.025 * sr));
+            classicMix += (cTarget - classicMix) * cCoeff;
+            double emp = clampd(empUser + classicMix * 0.30 * (1.0 - empUser), 0, 1);
             int64_t idx = count;
             ring[(size_t)(idx & (kRing - 1))] = inL;
             ringR[(size_t)(idx & (kRing - 1))] = inR;
@@ -275,6 +299,7 @@ private:
     std::vector<float> decimBuf; int64_t decimCount = 0;
     // Estado de detección / trayectoria
     bool voiced = false; double voicedMix = 0;
+    double classicMix = 0; bool classicInit = false; // 0 Modern, 1 Classic
     double detHz = 0, devCents = 0, corrCents = 0;
     int detMidi = -1, targetNote = -1;
     double lastMidi = -1, slowMidi = -1, periodSmooth = 218, periodInst = 218;
@@ -345,14 +370,18 @@ private:
 
     double effectiveRetuneMs(const Params& p) const {
         double ms = clampd(p.retuneSpeed, 0, 400);
-        if (p.classic) return ms * 0.7; // carácter clásico: más agresivo
-        // Humanize: notas largas corrigen más despacio (vibrato/drift natural)
+        // Modern: Humanize (notas largas más despacio) + vibrato que aplana
+        double modern = ms;
         double hum = clampd(p.humanize, 0, 100) / 100.0;
         double extra = clampd(noteDur - 0.15, 0, 1.0);
-        ms *= (1.0 + hum * 1.5 * extra);
+        modern *= (1.0 + hum * 1.5 * extra);
         double vib = clampd(p.naturalVibrato, -100, 100) / 100.0;
-        if (vib < 0) ms *= (1.0 + vib * 0.85); // Natural Vibrato -100: aplana
-        return ms;
+        if (vib < 0) modern *= (1.0 + vib * 0.85); // Natural Vibrato -100
+        // Classic: el knob se comprime a 0-12 ms (sigue siendo monótono:
+        // más knob = transición algo más suave, pero siempre con el
+        // escalón clásico; 20 ms -> ~3.4 ms, 80 -> ~8.8, 400 -> ~12).
+        double classic = 12.0 * (1.0 - std::exp(-ms / 60.0));
+        return modern * (1.0 - classicMix) + classic * classicMix;
     }
 
     // ---- YIN sobre la señal diezmada (sr/2) ----
@@ -476,7 +505,10 @@ private:
                 int mpc = ((m % 12) + 12) % 12;
                 if (p.noteState[(size_t)mpc] == 2) continue;              // Remove
                 if (!scaleContains(mpc - p.key, p.scale)) continue;
-                double dist = std::abs(m - midi) - (m == targetNote ? 0.05 : 0.0);
+                // Histéresis: Modern 50 cents anti-flutter; Classic 10
+                // cents: el cambio de nota es el escalón seco clásico.
+                double hyst = 0.05 * (1.0 - classicMix) + 0.01 * classicMix;
+                double dist = std::abs(m - midi) - (m == targetNote ? hyst : 0.0);
                 if (dist < bestDist - 1e-9) {
                     bestDist = dist; bestMidi = m;
                     exempt = p.noteState[(size_t)mpc] == 1;               // Bypass nota
@@ -487,19 +519,21 @@ private:
             // Desviación: instantánea vs centro lento (Natural Vibrato)
             double devInst = (midi - bestMidi) * 100.0;
             double devSlow = (slowMidi - bestMidi) * 100.0;
-            double dev = devInst;
-            if (!p.classic) {
+            // Modern: desviación expresiva (vibrato preservado + Flex).
+            // Classic: desviación instantánea cruda, cuantización dura
+            // (Flex/Humanize/Vibrato no aplican: interfaz los atenúa).
+            double devModern = devInst;
+            {
                 double vib = clampd(p.naturalVibrato, -100, 100) / 100.0;
-                if (vib > 0) dev = devInst * (1 - vib) + devSlow * vib;   // preserva
-                // vib < 0 aplana acortando la constante de retune (ver
-                // effectiveRetuneMs); amplificar dev invertiría el vibrato.
-                // Flex Tune: tolerancia expresiva cerca de la nota
+                if (vib > 0) devModern = devInst * (1 - vib) + devSlow * vib;
                 double flex = clampd(p.flexTune, 0, 100) * 0.5;           // 0..50 cents
-                if (flex > 0 && std::abs(dev) < flex) dev *= std::abs(dev) / flex;
+                if (flex > 0 && std::abs(devModern) < flex)
+                    devModern *= std::abs(devModern) / flex;
             }
+            double dev = devModern * (1.0 - classicMix) + devInst * classicMix;
             double cents = exempt ? 0.0 : -dev;
             cents *= clampd(p.amount, 0, 100) / 100.0;
-            cents += p.transpose * 100.0;
+            cents += p.transpose * 100.0 * (1.0 - classicMix); // Classic: sin Transpose
             targetCents = cents;
         } else {
             unvoicedTime += hopSec;
@@ -507,7 +541,7 @@ private:
                 voiced = false; detMidi = -1; detHz = 0;
                 // La corrección decae despacio a solo-transpose (sin salto a 0)
                 double a = 1.0 - std::exp(-hopSec / 0.12);
-                targetCents += (p.transpose * 100.0 - targetCents) * a;
+                targetCents += (p.transpose * 100.0 * (1.0 - classicMix) - targetCents) * a;
                 noteDur = 0;
             }
         }
@@ -565,7 +599,14 @@ private:
         double cents = currentCents + (harmony
             ? (p.doublerOn ? 7.0 : p.harmonyInterval * 100.0) : 0.0);
         double ratio = std::pow(2.0, cents / 1200.0);
-        double formantRate = std::pow(2.0, clampd((p.formant - 100.0) / 100.0, -1, 1) * 0.5);
+        // Knob Formant solo en Modern; en Classic manda el seguimiento.
+        double formantRate = std::pow(2.0, clampd((p.formant - 100.0) / 100.0, -1, 1)
+                                            * 0.5 * (1.0 - classicMix));
+        // Toque clásico: el formante sigue parcialmente a la corrección
+        // (sube al corregir hacia arriba, baja hacia abajo), como el
+        // autotune clásico. En Modern el formante es neutro salvo knob.
+        if (!harmony && classicMix > 0.001)
+            formantRate *= std::pow(clampd(ratio, 0.5, 2.0), 0.35 * classicMix);
         // Renderiza granos cuyo centro cae hasta outIdx + P (cobertura total
         // de la muestra que se finaliza) y cuya lectura ya está disponible.
         while (nextSynthRef <= outIdx + P) {
